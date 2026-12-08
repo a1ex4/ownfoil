@@ -32,7 +32,7 @@ dependencies = [
     "strawberry-graphql[flask]==0.341.2",
     "watchdog==7.1.0",
     "werkzeug==3.1.9",
-    "zstandard==0.25.0",
+    "zstandard==0.26.0",
 ]
 
 [project.urls]
