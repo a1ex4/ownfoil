@@ -113,6 +113,16 @@ class Library:
 
 
 @described(strawberry.enum)
+class CompressionBackend(Enum):
+    """Which compression backend `compressFile` uses."""
+    NSZ = strawberry.enum_value(
+        "nsz", description="Lossless zstandard container compression (NSP to NSZ, XCI to XCZ).")
+    HACBREWPACKLZ = strawberry.enum_value(
+        "hacbrewpacklz",
+        description="Rebuilds as an installable NSP with NCA-level LZ4 RomFS compression.")
+
+
+@described(strawberry.enum)
 class TaskStatus(Enum):
     """Every state a task row can be in. Cancelling deletes the row rather than
     adding a terminal state, so there is no CANCELLED member."""
@@ -293,7 +303,7 @@ class File:
         "Size in bytes. A 64-bit scalar, because game files routinely exceed the "
         "2^31 a GraphQL `Int` can carry.", default=None)
     compressed: bool = desc(
-        "The file is in a compressed container (NSZ/XCZ) rather than NSP/XCI.",
+        "The file is compressed, either in an NSZ/XCZ container or as an NCA-level LZ4 NSP.",
         default=False)
     multicontent: bool = desc(
         "The file carries more than one app - a bundle of base plus updates or DLC. "

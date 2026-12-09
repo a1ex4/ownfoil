@@ -829,6 +829,9 @@ def _read(file, mgmt):
     # Read back off the file: a file identified just now was not identified when the stage began.
     if file.identified and not file.metadata_extracted:
         _store_metadata(file, metadata)
+    if not error and not file.compressed and file.extension == 'nsp' and container.has_nca_compression(file.filepath):
+        file.compressed = True
+        db.session.commit()
 
 
 def _needs_verify(file, mgmt):
@@ -879,7 +882,7 @@ def _needs_compress(file, mgmt):
         return False
     if verification_status(file) == verification_lib.STATUS_CORRUPT:
         return False
-    target = compression.conversion_target(file)
+    target = compression.conversion_target(file, mgmt['compression'])
     return Files.query.filter(Files.filepath == target, Files.id != file.id).first() is None
 
 
@@ -1118,26 +1121,38 @@ def verify_file_task(file_id, manual=False, **kwargs):
 
 
 # --- Compression pipeline ---
-def _finalize_conversion(file_obj, target, new_extension, compressed):
+def _finalize_conversion(file_obj, target, new_extension, compressed, is_repack=False):
     """Flip the Files row onto the verified output, then drop the now-redundant source."""
     source = file_obj.filepath
-    add_ignored_event(source, '')  # our own deletion of the source
+    same_path = os.path.abspath(source) == os.path.abspath(target)
+    if not same_path:
+        add_ignored_event(source, '')  # our own deletion of the source
     file_obj.filepath = target
     file_obj.extension = new_extension
     file_obj.size = os.path.getsize(target)
     file_obj.mtime = os.path.getmtime(target)
     file_obj.compressed = compressed
+    if is_repack and (file_obj.signature_valid is not None
+                      or file_obj.hash_valid is not None
+                      or file_obj.verified_at is not None):
+        # hacBrewPackLZ rebuilds NCAs with a new key area / signature, so any prior
+        # Nintendo signature verdict no longer holds while hashes were verified on build.
+        file_obj.signature_valid = False
+        file_obj.hash_valid = True
+        file_obj.hash_modified = False
+        file_obj.verification_error = None
+        file_obj.verified_at = datetime.datetime.now()
     db.session.commit()
-    if os.path.abspath(source) != os.path.abspath(target):
+    if not same_path:
         os.remove(source)
 
 
-def _convert_file(file_obj, produce, new_extension, compressed):
+def _convert_file(file_obj, produce, new_extension, compressed, opts=None, is_repack=False):
     """Run a (de)compression: produce the verified output at its final path, then finalize.
     Returns whether the row was flipped onto the new file - a caller that re-drives the
     pipeline must not do so after a no-op, or it delegates the same stage forever."""
     source = file_obj.filepath
-    target = compression.conversion_target(file_obj)
+    target = compression.conversion_target(file_obj, opts)
     if Files.query.filter(Files.filepath == target, Files.id != file_obj.id).first() is not None:
         logger.warning(f'Skipping conversion of {os.path.basename(source)}: '
                        f'{os.path.basename(target)} is already in the library.')
@@ -1147,10 +1162,15 @@ def _convert_file(file_obj, produce, new_extension, compressed):
         return False
     before = file_obj.size
     add_temp_file(target)
+    staged, part = compression.hacbrewpacklz_staging_paths(os.path.dirname(source), source)
+    add_temp_file(str(staged))
+    add_temp_file(str(part))
     try:
         out = str(produce(source, os.path.dirname(source)))
-        _finalize_conversion(file_obj, out, new_extension, compressed)
+        _finalize_conversion(file_obj, out, new_extension, compressed, is_repack=is_repack)
     finally:
+        remove_temp_file(str(part))
+        remove_temp_file(str(staged))
         remove_temp_file(target)
         remove_temp_file(source)
     after = file_obj.size
@@ -1162,9 +1182,9 @@ def _convert_file(file_obj, produce, new_extension, compressed):
 
 
 @register_task('compress_file', group='io')
-def compress_file_task(file_id, manual=False, **kwargs):
-    """Compress a single file in place: NSP->NSZ / XCI->XCZ, preserving its DB row. A
-    `manual` run was asked for by hand, so it goes ahead with automatic compression off."""
+def compress_file_task(file_id, manual=False, backend=None, **kwargs):
+    """Compress a single file in place (NSP/XCI -> NSZ/XCZ or LZ4 NSP), preserving its DB row.
+    A `manual` run was asked for by hand, so it goes ahead with automatic compression off."""
     file_obj = db.session.get(Files, file_id)
     if not file_obj or file_obj.compressed or file_obj.extension not in COMPRESS_EXT:
         return
@@ -1172,44 +1192,63 @@ def compress_file_task(file_id, manual=False, **kwargs):
         return
     logger.info(f'Compressing file: {file_obj.filename}')
     opts = get_settings()['library']['management']['compression']
+    if backend is not None:
+        opts = {**opts, 'backend': backend}
     if not opts['enabled'] and not manual:
         return
+    effective_backend = compression.backend_of(opts)
+    new_extension = compression.compressed_extension(file_obj.extension, opts)
+    is_repack = effective_backend == compression.BACKEND_HACBREWPACKLZ
     progress = _task_progress(_current_task_id)
     if _convert_file(file_obj,
                      lambda source, out_dir: compression.compress_to(source, out_dir, opts, progress=progress),
-                     COMPRESS_EXT[file_obj.extension], True):
+                     new_extension, True, opts, is_repack):
         enqueue_task('process_file', {'file_id': file_id})
 
 
 @register_task('decompress_file', group='io')
 def decompress_file_task(file_id, **kwargs):
-    """Decompress a single file in place: NSZ->NSP / XCZ->XCI, preserving its DB row."""
+    """Decompress a single file in place: NSZ->NSP / XCZ->XCI / LZ4 NSP->plain NSP."""
     file_obj = db.session.get(Files, file_id)
-    if not file_obj or not file_obj.compressed or file_obj.extension not in DECOMPRESS_EXT:
+    if not file_obj or not file_obj.compressed:
+        return
+    if file_obj.extension not in DECOMPRESS_EXT and file_obj.extension != 'nsp':
         return
     if not os.path.exists(file_obj.filepath):
         return
+    opts = get_settings()['library']['management']['compression']
+    new_extension = DECOMPRESS_EXT.get(file_obj.extension, file_obj.extension)
+    is_repack = file_obj.extension == 'nsp'
     progress = _task_progress(_current_task_id)
     _convert_file(file_obj,
-                  lambda source, out_dir: compression.decompress_to(source, out_dir, progress=progress),
-                  DECOMPRESS_EXT[file_obj.extension], False)
+                  lambda source, out_dir: compression.decompress_to(source, out_dir, progress=progress, opts=opts),
+                  new_extension, False, opts, is_repack)
 
 
 @register_cleanup('compress_file')
 @register_cleanup('decompress_file')
-def _compression_cleanup(file_id, **kwargs):
+def _compression_cleanup(file_id, backend=None, **kwargs):
     """Idempotent cancel/crash cleanup: clear the in-progress mark, remove the partial
     output if it isn't a committed file, and pop the source-deletion ignored event."""
     file_obj = db.session.get(Files, file_id)
     if not file_obj:
         return
     remove_temp_file(file_obj.filepath)  # release the source in-progress claim
-    target = compression.conversion_target(file_obj)
+    opts = get_settings()['library']['management']['compression']
+    if backend is not None:
+        opts = {**opts, 'backend': backend}
+    target = compression.conversion_target(file_obj, opts)
     if target:
         if Files.query.filter_by(filepath=target).first() is None and os.path.exists(target):
             add_ignored_event(target, '')  # our own deletion of the partial output
             os.remove(target)
         remove_temp_file(target)
+    staged, part = compression.hacbrewpacklz_staging_paths(
+        os.path.dirname(file_obj.filepath), file_obj.filepath)
+    for extra in (staged, part):
+        if extra.exists():
+            extra.unlink(missing_ok=True)
+        remove_temp_file(str(extra))
     pop_ignored_event(src_path=file_obj.filepath, dest_path='')
 
 # --- Batch maintenance ---

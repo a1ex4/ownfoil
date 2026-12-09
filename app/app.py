@@ -360,12 +360,16 @@ def tasks_page():
 @access_required('admin')
 def files_page():
     from constants import COMPRESS_EXT
+    from containers import compression as compression_lib
     from containers.verification import VERIFY_EXT
+    management = get_settings()['library']['management']
+    comp_opts = management.get('compression') or {}
     return render_template('files.html', title='Files',
                            keys_valid=bool(load_keys()[0]),
                            verify_ext=sorted(VERIFY_EXT),
                            compress_ext=sorted(COMPRESS_EXT),
-                           management=get_settings()['library']['management'],
+                           hacbrewpacklz_status=compression_lib.hacbrewpacklz_status(comp_opts),
+                           management=management,
                            admin_account_created=admin_account_created())
 
 @app.route('/admin/stats')
@@ -429,12 +433,15 @@ def setup_page():
 @app.get('/api/settings')
 @access_required('admin')
 def get_settings_api():
+    from containers import compression as compression_lib
     settings = copy.deepcopy(get_settings())
     # Inject runtime key status for the UI
     valid, missing, corrupt = load_keys()
     settings['titles']['valid_keys'] = valid
     settings['titles']['missing_keys'] = missing
     settings['titles']['corrupt_keys'] = corrupt
+    settings['hacbrewpacklz'] = compression_lib.hacbrewpacklz_status(
+        settings['library']['management'].get('compression'))
     # Strip hauth values for privacy (don't send to client)
     if 'clients' in settings['shop']:
         for client_name, client_settings in settings['shop']['clients'].items():
@@ -542,18 +549,56 @@ def set_library_watcher_settings_api():
     watcher.reconcile()
     return jsonify({'success': True, 'errors': []})
 
+def _parse_int_range(container, key, path, label, minimum, maximum=None):
+    """Parse and validate an integer field in-place, returning an error dict or None."""
+    if key not in container:
+        return None
+    try:
+        value = int(container[key])
+    except (TypeError, ValueError):
+        return {'path': path, 'error': f'{label} must be an integer.'}
+    if value < minimum or (maximum is not None and value > maximum):
+        bound = f'between {minimum} and {maximum}' if maximum is not None else f'{minimum} or greater'
+        return {'path': path, 'error': f'{label} must be {bound}.'}
+    container[key] = value
+    return None
+
+
+def _validate_compression_settings(comp):
+    """Validate and normalize compression settings payload, returning an error dict or None."""
+    if not isinstance(comp, dict):
+        return None
+    backend = comp.get('backend')
+    if backend is not None and backend not in COMPRESSION_BACKENDS:
+        return {'path': 'library/management/compression/backend',
+                'error': f'Invalid compression backend: {backend}'}
+    hbp = comp.get('hacbrewpacklz')
+    if not isinstance(hbp, dict):
+        return None
+    err = _parse_int_range(hbp, 'level', 'library/management/compression/hacbrewpacklz/level', 'Level', 1, 12)
+    if err:
+        return err
+    if 'block_size' in hbp:
+        bs = str(hbp['block_size']).upper()
+        if bs not in HACBREWPACKLZ_BLOCK_SIZES:
+            return {'path': 'library/management/compression/hacbrewpacklz/block_size',
+                    'error': f'Block size must be one of {", ".join(HACBREWPACKLZ_BLOCK_SIZES)}.'}
+        hbp['block_size'] = bs
+    return _parse_int_range(hbp, 'threads', 'library/management/compression/hacbrewpacklz/threads', 'Threads', 0)
+
+
 @app.post('/api/settings/library/management')
 @access_required('admin')
 def set_library_management_settings_api():
     data = request.json
+    if isinstance(data, dict):
+        err = _validate_compression_settings(data.get('compression'))
+        if err:
+            return jsonify({'success': False, 'errors': [err]})
     if set_library_management_settings(data):
         reset_files_organized()
     tasks_mod.enqueue_task('process_library')
-    resp = {
-        'success': True,
-        'errors': []
-    }
-    return jsonify(resp)
+    return jsonify({'success': True, 'errors': []})
 
 @app.post('/api/settings/scheduler')
 @access_required('admin')

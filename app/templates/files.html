@@ -16,6 +16,15 @@
                      ('Full hash' if verification.depth == 'hash' else 'Signature only') if verification.enabled else 'Off',
                      'success' if verification.enabled else 'secondary') }}{% endif %}
 {%- endmacro %}
+{% set comp = management.compression %}
+{% set comp_backend = comp.backend | default('nsz') %}
+{% macro compression_setting() -%}
+{% if not comp.enabled %}{{ toggle('compressFilesCheck', 'Compression', false) }}
+{% elif comp_backend == 'hacbrewpacklz' and not hacbrewpacklz_status.available %}{{ setting('compressionBackendSelect', 'Compression', 'Needs binary', 'warning') }}
+{% elif not keys_valid %}{{ setting('compressFilesCheck', 'Compression', 'Needs keys', 'warning') }}
+{% else %}{{ setting('compressFilesCheck', 'Compression',
+                     'hacBrewPackLZ' if comp_backend == 'hacbrewpacklz' else 'NSZ/XCZ', 'success') }}{% endif %}
+{%- endmacro %}
 {% set tiles = [('all', 'All files'), ('unidentified', 'Unidentified'), ('verification', 'Verification issues'),
                 ('duplicates', 'Duplicates'), ('outdated', 'Outdated updates'), ('pending', 'Pending')] %}
 
@@ -80,7 +89,7 @@
         <div class="files-settings">
             {{ toggle('organizerEnabledCheck', 'Organizer', management.organizer.enabled) }}
             {{ verification_setting() }}
-            {{ toggle('compressFilesCheck', 'Compression', management.compression.enabled) }}
+            {{ compression_setting() }}
         </div>
     </div>
 
@@ -134,6 +143,8 @@
     const VERIFY_EXT = {{ verify_ext|tojson }};
     const COMPRESS_EXT = {{ compress_ext|tojson }};
     const KEYS_VALID = {{ keys_valid|tojson }};
+    const COMPRESSION_BACKEND = {{ (management.compression.backend | default('nsz'))|tojson }};
+    const HACBREWPACKLZ_AVAILABLE = {{ hacbrewpacklz_status.available|tojson }};
     const PAGE_SIZE = 100;
     const BROKEN = ['SIGNATURE_FAILED', 'MODIFIED', 'CORRUPT'];
     // Every library format can be verified, so UNVERIFIED always means not checked yet.
@@ -408,9 +419,12 @@
         if (failures.length) notice(failures.join(' '));
     }
 
-    async function act(mutation, f, text) {
+    async function act(mutation, f, text, extra) {
         try {
-            const d = await gql(`mutation ($id: ID!) { ${mutation}(fileId: $id) { id } }`, {id: f.id}, true);
+            const vars = Object.assign({id: f.id}, extra || {});
+            const argDecl = extra && extra.backend ? '$id: ID!, $backend: CompressionBackend' : '$id: ID!';
+            const argCall = extra && extra.backend ? 'fileId: $id, backend: $backend' : 'fileId: $id';
+            const d = await gql(`mutation (${argDecl}) { ${mutation}(${argCall}) { id } }`, vars, true);
             watch(d[mutation], [f.id], text);
         } catch (e) { notice(e.message); }
     }
@@ -452,16 +466,25 @@
                  applies: f => VERIFY_EXT.includes(f.extension),
                  blocked: () => !KEYS_VALID && 'Verification needs console keys'},
         compress: {icon: 'bi-file-earmark-zip', title: 'Compress', run: f => act('compressFile', f, 'Compressing'),
-                   applies: f => !f.compressed && COMPRESS_EXT.includes(f.extension)},
+                   applies: f => !f.compressed && COMPRESS_EXT.includes(f.extension),
+                   blocked: () => (!KEYS_VALID && 'Compression needs console keys')
+                       || (COMPRESSION_BACKEND === 'hacbrewpacklz' && !HACBREWPACKLZ_AVAILABLE && 'hacBrewPackLZ binary not found')},
+        compressLz4: {icon: 'bi-file-earmark-zip', title: 'Compress (LZ4 NSP)',
+                      run: f => act('compressFile', f, 'Compressing (LZ4)', {backend: 'HACBREWPACKLZ'}),
+                      applies: f => HACBREWPACKLZ_AVAILABLE && COMPRESSION_BACKEND !== 'hacbrewpacklz'
+                          && !f.compressed && COMPRESS_EXT.includes(f.extension),
+                      blocked: () => !KEYS_VALID && 'Compression needs console keys'},
         decompress: {icon: 'bi-file-earmark-arrow-up', title: 'Decompress', run: f => act('decompressFile', f, 'Decompressing'),
-                     applies: f => f.compressed},
+                     applies: f => f.compressed,
+                     blocked: f => (!KEYS_VALID && 'Decompression needs console keys')
+                         || (f.extension === 'nsp' && !HACBREWPACKLZ_AVAILABLE && 'Decompressing LZ4 NSP needs hacBrewPackLZ')},
         delete: {icon: 'bi-trash', title: 'Delete file', danger: true, run: deleteFile},
     };
 
     /** The actions that apply to a file, as buttons of the given class. */
     function actionButtons(f, className, label) {
         return Object.entries(ACTIONS).filter(([, a]) => !a.applies || a.applies(f)).map(([name, a]) => {
-            const blocked = a.blocked && a.blocked();
+            const blocked = a.blocked && a.blocked(f);
             const b = el('button', {type: 'button', className: className + (a.danger ? ' files-fg-danger' : ''),
                                     title: blocked || '', disabled: Boolean(blocked)},
                          el('i', {className: `bi ${a.icon} ${label ? 'me-2' : ''}`}), label ? a.title : null);

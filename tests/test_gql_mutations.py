@@ -151,6 +151,19 @@ def test_a_compressible_file_is_accepted(library):
     assert data["compressFile"]["taskName"] == "compress_file"
 
 
+def test_compress_file_accepts_explicit_backend(library):
+    from db import Task
+    import json
+    fid = file_id(library, "Plain.nsp")
+    data = mutate(library, """
+        mutation { compressFile(fileId: "%s", backend: HACBREWPACKLZ) { id taskName } }""" % fid)
+
+    assert data["compressFile"]["taskName"] == "compress_file"
+    with library.app.app_context():
+        task = db.session.get(Task, int(data["compressFile"]["id"]))
+        assert json.loads(task.input_json) == {"file_id": int(fid), "manual": True, "backend": "hacbrewpacklz"}
+
+
 def test_a_missing_file_is_refused(library):
     message = mutate(library, """
         mutation { compressFile(fileId: "99999") { id } }""", expect_error=True)

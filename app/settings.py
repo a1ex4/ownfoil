@@ -278,6 +278,17 @@ def set_library_management_settings(data):
     with settings_transaction() as settings:
         mgmt = settings['library']['management']
         before = copy.deepcopy(organizer_layout(mgmt['organizer']))
+        if 'compression' in data and isinstance(data['compression'], dict):
+            comp = copy.deepcopy(mgmt.get('compression', {}))
+            incoming = data['compression']
+            for k, v in incoming.items():
+                if k == 'hacbrewpacklz' and isinstance(v, dict):
+                    hbp = dict(comp.get('hacbrewpacklz') or {})
+                    hbp.update(v)
+                    comp['hacbrewpacklz'] = hbp
+                else:
+                    comp[k] = v
+            data = {**data, 'compression': comp}
         mgmt.update(data)
         return organizer_layout(mgmt['organizer']) != before
 

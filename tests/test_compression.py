@@ -32,9 +32,12 @@ DEFAULT_COMPRESSION = {
 
 
 def _settings(compress_files=True, organizer=False, group_limits=None,
-              verify=False, depth="signature"):
+              verify=False, depth="signature", backend="nsz", hacbrewpacklz=None):
+    comp = {**DEFAULT_COMPRESSION, "enabled": compress_files, "backend": backend}
+    if hacbrewpacklz is not None:
+        comp["hacbrewpacklz"] = {"level": 9, "block_size": "64K", "threads": 0, "binary_path": "", **hacbrewpacklz}
     s = {"library": {"management": {
-        "compression": {**DEFAULT_COMPRESSION, "enabled": compress_files},
+        "compression": comp,
         "verification": {"enabled": verify, "depth": depth},
         "delete_older_updates": False,
         "deduplication": {"enabled": False, "prefer_multicontent": False},
@@ -821,3 +824,321 @@ def test_process_library_continuation_runs_maintenance(env):
     env.monkeypatch.setattr(tasks, "enqueue_task", lambda name, data=None, **k: enqueued.append(name))
     tasks._process_library_done()
     assert enqueued == ["library_maintenance", "update_titles"]
+
+
+# --- hacBrewPackLZ backend -----------------------------------------------------------------
+
+@pytest.mark.parametrize("src,expected", [
+    ("/games/Foo.nsp", "/games/Foo.nsp"),
+    ("/games/Foo.xci", "/games/Foo.nsp"),
+])
+def test_hacbrewpacklz_compressed_path(src, expected):
+    assert compression.compressed_path(src, {"backend": "hacbrewpacklz"}) == Path(expected)
+
+
+def test_hacbrewpacklz_conversion_target_for_compressed_nsp():
+    f = types.SimpleNamespace(compressed=True, extension="nsp", filepath="/games/Foo.nsp")
+    assert compression.conversion_target(f) == "/games/Foo.nsp"
+
+
+def test_find_hacbrewpacklz_configured_and_env(tmp_path, monkeypatch):
+    exe = tmp_path / ("hacbrewpacklz.exe" if os.name == "nt" else "hacbrewpacklz")
+    exe.write_bytes(b"binary")
+    if os.name != "nt":
+        exe.chmod(0o755)
+
+    assert compression.find_hacbrewpacklz({"hacbrewpacklz": {"binary_path": str(exe)}}) == str(exe.resolve())
+
+    with pytest.raises(RuntimeError, match="not found"):
+        compression.find_hacbrewpacklz({"hacbrewpacklz": {"binary_path": str(tmp_path / "missing")}})
+
+    status = compression.hacbrewpacklz_status({"hacbrewpacklz": {"binary_path": str(tmp_path / "missing")}})
+    assert status["available"] is False and "not found" in status["error"]
+
+    monkeypatch.setenv("HACBREWPACKLZ_PATH", str(exe))
+    assert compression.find_hacbrewpacklz({}) == str(exe.resolve())
+
+
+def test_hacbrewpacklz_compress_to_streams_progress_and_writes_output(tmp_path, monkeypatch):
+    source = tmp_path / "Game.xci"
+    source.write_bytes(b"XCIDATA")
+    out_dir = tmp_path / "work"
+    out_dir.mkdir()
+    seen_cmds = []
+    seen_pct = []
+
+    class FakeProc:
+        def __init__(self, cmd, **kwargs):
+            seen_cmds.append(cmd)
+            out_idx = cmd.index("-o") + 1
+            out_path = Path(cmd[out_idx])
+            out_path.write_bytes(b"LZ4NSP")
+            self.stdout = iter([
+                "hacBrewPackLZ v1.5.7\n",
+                "Writing Control NCA: 100.0%\n",   # small NCA must not jump progress to 90%
+                "Compressing RomFS:  25.0%  1.0 MB / 4.0 MB\n",
+                "Compressing RomFS: 100.0%  4.0 MB / 4.0 MB\n",
+                "Verifying " + str(out_path) + "\n",
+                "OK: all checks passed\n",
+            ])
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(compression, "_ensure_keys", lambda: None)
+    monkeypatch.setattr(compression, "find_hacbrewpacklz", lambda opts=None: "/usr/bin/hacbrewpacklz")
+    monkeypatch.setattr(compression.subprocess, "Popen", FakeProc)
+
+    opts = {
+        "backend": "hacbrewpacklz",
+        "hacbrewpacklz": {"level": 7, "block_size": "32K", "threads": 4},
+    }
+    out = compression.compress_to(source, out_dir, opts, progress=seen_pct.append)
+
+    assert out == out_dir / "Game.nsp"
+    assert out.read_bytes() == b"LZ4NSP"
+    assert source.exists()  # source untouched by compress_to
+    assert seen_pct == sorted(seen_pct)
+    assert seen_pct[0] == 22  # 25% of 90 (did not prematurely jump on Writing Control NCA)
+    assert seen_pct[-1] == 100
+    cmd = seen_cmds[0]
+    assert cmd[:3] == ["/usr/bin/hacbrewpacklz", "compress", "-k"]
+    assert "--level" in cmd and cmd[cmd.index("--level") + 1] == "7"
+    assert "--blocksize" in cmd and cmd[cmd.index("--blocksize") + 1] == "32K"
+    assert "--threads" in cmd and cmd[cmd.index("--threads") + 1] == "4"
+    assert "--verify" in cmd
+    staged, part = compression.hacbrewpacklz_staging_paths(out_dir, source.resolve())
+    assert not staged.exists() and not part.exists()
+
+
+def test_hacbrewpacklz_failure_cleans_staging_and_preserves_source(tmp_path, monkeypatch):
+    source = tmp_path / "Game.nsp"
+    source.write_bytes(b"ORIGINAL_NSP")
+    out_dir = tmp_path
+    staged, part = compression.hacbrewpacklz_staging_paths(out_dir, source.resolve())
+
+    class FakeProc:
+        def __init__(self, cmd, **kwargs):
+            part.write_bytes(b"PARTIAL")
+            self.stdout = iter([
+                "hacBrewPackLZ v1.5.7\n",
+                "Error: key_area_key_application_00 is missing\n",
+            ])
+            self.returncode = 1
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(compression, "_ensure_keys", lambda: None)
+    monkeypatch.setattr(compression, "find_hacbrewpacklz", lambda opts=None: "/usr/bin/hacbrewpacklz")
+    monkeypatch.setattr(compression.subprocess, "Popen", FakeProc)
+
+    with pytest.raises(RuntimeError, match="key_area_key_application_00"):
+        compression.compress_to(source, out_dir, {"backend": "hacbrewpacklz"})
+
+    assert source.read_bytes() == b"ORIGINAL_NSP"
+    assert not staged.exists() and not part.exists()
+
+
+def test_compress_file_hacbrewpacklz_in_place_nsp_preserves_file_and_sets_repack(env):
+    env.monkeypatch.setattr(tasks, "get_settings", lambda: _settings(backend="hacbrewpacklz"))
+
+    def fake_compress(source, out_dir, opts, progress=None):
+        out = Path(out_dir) / Path(source).name
+        out.write_bytes(b"LZ4_REBUILT_NSP")
+        return out
+
+    env.monkeypatch.setattr(compression, "compress_to", fake_compress)
+    f = env.seed("Game.nsp")
+    f.signature_valid = True
+    f.hash_valid = True
+    db.session.commit()
+    source, fid = f.filepath, f.id
+
+    tasks.compress_file_task(file_id=fid)
+
+    f = db.session.get(Files, fid)
+    assert f.compressed is True
+    assert f.extension == "nsp"
+    assert f.filepath == source
+    assert f.size == len(b"LZ4_REBUILT_NSP")
+    assert Path(source).read_bytes() == b"LZ4_REBUILT_NSP"
+    # Rebuilt NCA is no longer Nintendo-signed, so signature_valid flips to False (REPACK)
+    assert f.signature_valid is False and f.hash_valid is True and f.hash_modified is False
+    # In-place replacement must not queue a phantom deletion IgnoredEvent
+    assert not _ignored(source, "")
+    assert TempFile.query.count() == 0
+
+
+def test_compress_file_hacbrewpacklz_xci_converts_to_nsp_and_removes_xci(env):
+    env.monkeypatch.setattr(tasks, "get_settings", lambda: _settings(backend="hacbrewpacklz"))
+
+    def fake_compress(source, out_dir, opts, progress=None):
+        out = Path(out_dir) / (Path(source).stem + ".nsp")
+        out.write_bytes(b"LZ4_FROM_XCI")
+        return out
+
+    env.monkeypatch.setattr(compression, "compress_to", fake_compress)
+    f = env.seed("Cart.xci")
+    source, fid = f.filepath, f.id
+
+    tasks.compress_file_task(file_id=fid)
+
+    f = db.session.get(Files, fid)
+    target = source.rsplit(".", 1)[0] + ".nsp"
+    assert f.compressed is True
+    assert f.extension == "nsp"
+    assert f.filepath == target
+    assert os.path.exists(target) and not os.path.exists(source)
+    assert _ignored(source, "")
+    assert TempFile.query.count() == 0
+
+
+def test_compress_file_explicit_backend_override(env):
+    """compress_file_task honours an explicit backend override even when global backend is nsz."""
+    env.monkeypatch.setattr(tasks, "get_settings", lambda: _settings(compress_files=False, backend="nsz"))
+    seen_backends = []
+
+    def fake_compress(source, out_dir, opts, progress=None):
+        seen_backends.append(opts.get("backend"))
+        out = Path(out_dir) / Path(source).name
+        out.write_bytes(b"LZ4")
+        return out
+
+    env.monkeypatch.setattr(compression, "compress_to", fake_compress)
+    f = env.seed("Game.nsp")
+
+    tasks.compress_file_task(file_id=f.id, manual=True, backend="hacbrewpacklz")
+
+    assert seen_backends == ["hacbrewpacklz"]
+    assert db.session.get(Files, f.id).compressed is True
+
+
+def test_decompress_file_lz4_nsp_runs_hacbrewpacklz_nocompress(env):
+    enqueued = []
+    env.monkeypatch.setattr(tasks, "enqueue_task", lambda name, data=None, **k: enqueued.append(name))
+
+    def fake_decompress(source, out_dir, progress=None, opts=None):
+        out = Path(out_dir) / Path(source).name
+        out.write_bytes(b"PLAIN_REPACK_NSP")
+        return out
+
+    env.monkeypatch.setattr(compression, "decompress_to", fake_decompress)
+    f = env.seed("Game.nsp", compressed=True)
+    f.signature_valid = False
+    f.hash_valid = True
+    db.session.commit()
+    source, fid = f.filepath, f.id
+
+    tasks.decompress_file_task(file_id=fid)
+
+    f = db.session.get(Files, fid)
+    assert f.compressed is False and f.extension == "nsp" and f.filepath == source
+    assert Path(source).read_bytes() == b"PLAIN_REPACK_NSP"
+    assert enqueued == []
+
+
+def test_compression_cleanup_hacbrewpacklz_in_place_keeps_source_and_cleans_staging(env):
+    env.monkeypatch.setattr(tasks, "get_settings", lambda: _settings(backend="hacbrewpacklz"))
+    f = env.seed("Game.nsp")
+    staged, part = compression.hacbrewpacklz_staging_paths(os.path.dirname(f.filepath), f.filepath)
+    staged.write_bytes(b"TMP")
+    part.write_bytes(b"PART")
+    add_temp_file(f.filepath)
+    add_temp_file(str(staged))
+    add_temp_file(str(part))
+
+    tasks._compression_cleanup(file_id=f.id)
+
+    assert os.path.exists(f.filepath)
+    assert not staged.exists() and not part.exists()
+    assert TempFile.query.count() == 0
+
+
+def test_needs_compress_hacbrewpacklz_skips_xci_when_nsp_exists(env):
+    mgmt = _settings(backend="hacbrewpacklz")["library"]["management"]
+    xci = env.seed("Game.xci")
+    env.seed("Game.nsp")
+    assert tasks._needs_compress(xci, mgmt) is False
+
+
+def test_nca_header_has_compression_detection():
+    from containers import container
+
+    hdr = bytearray(0xC00)
+    hdr[0x200:0x204] = b"NCA3"
+    # Section 0 active (start=6, end=100), RomFS (fsType=3), no CompressionInfo
+    hdr[0x240:0x244] = (6).to_bytes(4, "little")
+    hdr[0x244:0x248] = (100).to_bytes(4, "little")
+    hdr[0x403] = 3  # ROMFS
+    assert container._nca_header_has_compression(bytes(hdr)) is False
+
+    # Set CompressionInfo offset & size at 0x178..0x188 inside section 0 FS header
+    hdr[0x400 + 0x178:0x400 + 0x180] = (0x1000).to_bytes(8, "little")
+    hdr[0x400 + 0x180:0x400 + 0x188] = (0x200).to_bytes(8, "little")
+    assert container._nca_header_has_compression(bytes(hdr)) is True
+
+
+def test_read_stage_marks_nca_compressed_nsp_as_compressed(env):
+    env.monkeypatch.setattr(tasks, "get_settings", lambda: _settings(backend="hacbrewpacklz"))
+    _stub_read(env)
+    env.monkeypatch.setattr(tasks.container, "has_nca_compression", lambda fp: True)
+    env.monkeypatch.setattr(tasks, "enqueue_task", lambda *a, **k: None)
+    f = env.seed("Game.nsp", identified=False, compressed=False)
+
+    tasks._read(f, _settings(backend="hacbrewpacklz")["library"]["management"])
+
+    f = db.session.get(Files, f.id)
+    assert f.compressed is True
+    assert tasks._needs_compress(f, _settings(backend="hacbrewpacklz")["library"]["management"]) is False
+
+
+def test_settings_api_validates_and_persists_hacbrewpacklz(shop_app, monkeypatch):
+    from capture.fixture import PASSWORDS
+    import app as app_mod
+
+    monkeypatch.setattr(app_mod.tasks_mod, "enqueue_task", lambda *a, **k: None)
+    client = shop_app.app.test_client()
+    client.post("/login", data={"user": "admin", "password": PASSWORDS["admin"]})
+
+    # Invalid backend rejected
+    bad = client.post("/api/settings/library/management", json={
+        "compression": {"backend": "unknown"},
+    }).get_json()
+    assert bad["success"] is False
+
+    # Invalid level rejected
+    bad_lvl = client.post("/api/settings/library/management", json={
+        "compression": {"backend": "hacbrewpacklz", "hacbrewpacklz": {"level": 99}},
+    }).get_json()
+    assert bad_lvl["success"] is False
+
+    # Valid save persists and /api/settings exposes hacbrewpacklz status
+    ok = client.post("/api/settings/library/management", json={
+        "compression": {
+            "enabled": True,
+            "backend": "hacbrewpacklz",
+            "hacbrewpacklz": {"level": 6, "block_size": "32K", "threads": 2, "binary_path": ""},
+        },
+    }).get_json()
+    assert ok["success"] is True
+
+    got = client.get("/api/settings").get_json()
+    comp = got["library"]["management"]["compression"]
+    assert comp["backend"] == "hacbrewpacklz"
+    assert comp["hacbrewpacklz"]["level"] == 6
+    assert comp["hacbrewpacklz"]["block_size"] == "32K"
+    assert comp["hacbrewpacklz"]["threads"] == 2
+    assert "hacbrewpacklz" in got and "available" in got["hacbrewpacklz"]
+
+    # /admin/files renders cleanly with hacbrewpacklz backend selected
+    page = client.get("/admin/files")
+    assert page.status_code == 200
+    assert b"hacBrewPackLZ" in page.data

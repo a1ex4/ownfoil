@@ -221,11 +221,15 @@ The best copy is an intact file over a [corrupt or modified](#file-verification)
 | Setting | Default | Description |
 | --- | --- | --- |
 | `Compress files` | disabled | Compress files after they are added and organized. |
-| `Compression level` | `18` | zstandard level, `1` to `22`. Higher is smaller but slower. |
+| `Compression backend` | `NSZ / XCZ` | Choose between `NSZ / XCZ` (`nsz`, zstandard) and `hacBrewPackLZ` (NCA-level LZ4 `.nsp`). |
+| `Compression level` | `18` | zstandard level, `1` to `22` (when using `NSZ / XCZ`). Higher is smaller but slower. |
+| `LZ4 compression level` | `9` | LZ4 level, `1` to `12` (when using `hacBrewPackLZ`): `1`–`2` fastest LZ4, `3`–`12` LZ4 HC. |
 
-Compression converts `nsp` to `nsz` and `xci` to `xcz`, which saves storage space depending on the game. Both formats install fine on all supported clients.
+The `NSZ / XCZ` backend converts `nsp` to `nsz` and `xci` to `xcz`, which gives the best storage ratio; installers decompress on the console during installation. The `hacBrewPackLZ` backend rebuilds `nsp` and `xci` files as installable `.nsp` files whose RomFS is LZ4-compressed inside the NCA (requiring firmware 12.0.0+ and sigpatches, installable without unpacking).
 
-The compressed file is written next to the original, then every piece of content inside it is decompressed again and hashed, and compared against the same content in the source file. The original is only deleted once every one of them matches. If anything fails the original is left exactly where it was and the incomplete output is removed. A file that [verification](#file-verification) found to be corrupt is not compressed.
+To use `hacBrewPackLZ`, install the `hacbrewpacklz` binary on your `PATH`, place it in your Ownfoil config directory, set `HACBREWPACKLZ_PATH`, or configure its binary path under `Advanced hacBrewPackLZ options`.
+
+The compressed file is written to a staging/temporary output, then verified (`nsz` round-trip hashes or `hacbrewpacklz --verify`) before the original is replaced or removed. If anything fails the original is left exactly where it was and the incomplete output is removed. A file that [verification](#file-verification) found to be corrupt is not compressed.
 
 > [!TIP]
 > Compression needs valid [console keys](#console-keys).
