@@ -458,7 +458,7 @@ shaped. Every resolver delegates to existing code; no business logic lives there
 | `cancelTask(id)` | `tasks.cancel_task` |
 | `dismissTask(id)` / `purgeFailedTasks` | `tasks.dismiss_task`, failed tasks only |
 | `scanLibrary(path)` | `enqueue_task('scan_library')`, all libraries when `path` is omitted |
-| `compressFile(fileId)` / `decompressFile(fileId)` | `enqueue_task`, guarded on file exists / not already in that state / extension in `COMPRESS_EXT` |
+| `compressFile(fileId, backend)` / `decompressFile(fileId)` | `enqueue_task`, guarded on file exists / not already in that state / extension in `COMPRESS_EXT` |
 | `verifyFile(fileId)` | `reset_file_verification` + `enqueue_task('verify_file')` |
 | `retryIdentification(fileId)` | `reset_file_identification` + `enqueue_task('process_file')` |
 | `deleteFile(file)` | `enqueue_task('delete_file')`, refused if the file's path changed since shown |

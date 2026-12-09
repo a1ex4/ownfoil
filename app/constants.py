@@ -33,6 +33,12 @@ DISCOVERY_MAGIC = 'OWNFOIL'
 # Global file watcher defaults
 DEFAULT_WATCHER = {"enabled": True, "polling_interval": 60}
 
+DEFAULT_COMPRESSION_BACKEND = "nsz"
+BACKEND_NSZ = "nsz"
+BACKEND_HACBREWPACKLZ = "hacbrewpacklz"
+COMPRESSION_BACKENDS = (BACKEND_NSZ, BACKEND_HACBREWPACKLZ)
+HACBREWPACKLZ_BLOCK_SIZES = ("4K", "8K", "16K", "32K", "64K")
+
 DEFAULT_SETTINGS = {
     "library": {
         "paths": ["/games"],
@@ -40,11 +46,18 @@ DEFAULT_SETTINGS = {
         "management": {
             "compression": {
                 "enabled": False,
+                "backend": DEFAULT_COMPRESSION_BACKEND,
                 "level": 18,
                 "long_distance": False,
                 "mode": "auto",
                 "block_size_exponent": 20,
                 "threads": 0,
+                "hacbrewpacklz": {
+                    "level": 9,
+                    "block_size": "64K",
+                    "threads": 0,
+                    "binary_path": "",
+                },
             },
             "verification": {
                 "enabled": True,

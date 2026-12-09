@@ -6,12 +6,13 @@ that says what a content *is* also names the Control NCA that says what it is *c
 """
 import logging
 import re
+from binascii import unhexlify as _unhexlify
 from contextlib import contextmanager
 from pathlib import Path
 
 from nsz.Fs import (Nca as _Nca, Nsp as _Nsp, Xci as _Xci, Pfs0 as _Pfs0, Type as _Type,
                     factory as _factory)
-from nsz.nut import Print as _nsz_print
+from nsz.nut import Keys as _Keys, Print as _nsz_print, aes128 as _aes128
 
 from constants import APP_TYPE_MAP
 
@@ -154,6 +155,49 @@ def read_controls(holder, owners, language=DEFAULT_LANGUAGE):
         content['title_id'] = nca.header.titleId.upper()
         contents.append(content)
     return contents
+
+
+def _nca_header_has_compression(raw_header):
+    """True if a decrypted 0xC00-byte NCA3/NCA2 header has a RomFS section with NCA compression."""
+    if len(raw_header) < 0xC00 or raw_header[0x200:0x204] not in (b'NCA3', b'NCA2'):
+        return False
+    for i in range(4):
+        start = int.from_bytes(raw_header[0x240 + i * 0x10:0x244 + i * 0x10], 'little')
+        end = int.from_bytes(raw_header[0x244 + i * 0x10:0x248 + i * 0x10], 'little')
+        if start == 0 and end == 0:
+            continue
+        fs_header = raw_header[0x400 + i * 0x200:0x600 + i * 0x200]
+        if fs_header[3] == _Type.Fs.ROMFS.value:
+            comp_off = int.from_bytes(fs_header[0x178:0x180], 'little')
+            comp_size = int.from_bytes(fs_header[0x180:0x188], 'little')
+            if comp_off != 0 and comp_size != 0:
+                return True
+    return False
+
+
+def has_nca_compression(filepath):
+    """True if any NCA in the container declares NCA-level RomFS compression."""
+    try:
+        header_key = _unhexlify(_Keys.get('header_key'))
+    except Exception:
+        return False
+    try:
+        with open_container(filepath, meta_only=True) as container:
+            holder = nca_holder(container)
+            entries = partition_entries(holder)
+            for name, (offset, size) in entries.items():
+                if not name.endswith('.nca') or name.endswith('.cnmt.nca') or size < 0xC00:
+                    continue
+                holder.seek(offset)
+                raw = holder.read(0xC00)
+                if len(raw) < 0xC00:
+                    continue
+                decrypted = _aes128.AESXTS(header_key).decrypt(raw)
+                if _nca_header_has_compression(decrypted):
+                    return True
+    except Exception as e:
+        logger.debug(f'Could not inspect NCA compression for {filepath}: {e}')
+    return False
 
 
 def read_file(filepath, language=DEFAULT_LANGUAGE):

@@ -246,56 +246,120 @@
                         <div class="mb-3 form-check form-switch">
                             <input type="checkbox" class="form-check-input" id="compressFilesCheck">
                             <label class="form-check-label" for="compressFilesCheck">Compress files</label>
-                            <div class="form-text">Compress files to <code>NSZ</code>/<code>XCZ</code> (<code>NSP</code>→<code>NSZ</code>,
-                                <code>XCI</code>→<code>XCZ</code>) after they are added and organized.
-                                Every compressed file is verified before the original is removed.</div>
+                            <div class="form-text">Compress files after they are added and organized, using the selected
+                                backend below. Every compressed file is verified before the original is removed.</div>
                         </div>
-                        <div class="row g-3 align-items-center mb-3">
-                            <div class="col-auto">
-                                <label class="col-form-label" for="compressionLevelInput">Compression level</label>
+                        <div class="mb-3">
+                            <label for="compressionBackendSelect" class="form-label">Compression backend</label>
+                            <select class="form-select" id="compressionBackendSelect">
+                                <option value="nsz">NSZ / XCZ (zstandard)</option>
+                                <option value="hacbrewpacklz">hacBrewPackLZ (NCA-level LZ4 NSP)</option>
+                            </select>
+                            <div class="form-text"><code>NSZ / XCZ</code> gives the best storage ratio (<code>NSP</code>→<code>NSZ</code>,
+                                <code>XCI</code>→<code>XCZ</code>). <code>hacBrewPackLZ</code> rebuilds as an installable
+                                <code>.nsp</code> with LZ4-compressed RomFS inside the NCA (requires firmware 12.0.0+ and sigpatches;
+                                installs without unpacking).</div>
+                        </div>
+                        <div id="nszCompressionOptions">
+                            <div class="row g-3 align-items-center mb-3">
+                                <div class="col-auto">
+                                    <label class="col-form-label" for="compressionLevelInput">Compression level</label>
+                                </div>
+                                <div class="col-auto">
+                                    <input type="number" min="1" max="22" class="form-control" id="compressionLevelInput" style="width:100px;">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-text">zstandard level (<code>1</code>–<code>22</code>). Higher = smaller files but slower. Default: <code>18</code>.</div>
+                                </div>
                             </div>
-                            <div class="col-auto">
-                                <input type="number" min="1" max="22" class="form-control" id="compressionLevelInput" style="width:100px;">
-                            </div>
-                            <div class="col-12">
-                                <div class="form-text">zstandard level (<code>1</code>–<code>22</code>). Higher = smaller files but slower. Default: <code>18</code>.</div>
+                            <div class="accordion mb-3" id="compressionAdvancedAccordion">
+                                <div class="accordion-item">
+                                    <h2 class="accordion-header">
+                                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
+                                            data-bs-target="#compressionAdvanced" aria-expanded="false" aria-controls="compressionAdvanced">
+                                            Advanced compression options
+                                        </button>
+                                    </h2>
+                                    <div id="compressionAdvanced" class="accordion-collapse collapse" data-bs-parent="#compressionAdvancedAccordion">
+                                        <div class="accordion-body">
+                                            <div class="mb-3 form-check">
+                                                <input type="checkbox" class="form-check-input" id="compressLongDistanceCheck">
+                                                <label class="form-check-label" for="compressLongDistanceCheck">Long-distance mode</label>
+                                                <div class="form-text">Enables zstandard long-distance matching for a better ratio on large files, at higher memory use.</div>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="compressModeSelect" class="form-label">Compression mode:</label>
+                                                <select class="form-select" id="compressModeSelect">
+                                                    <option value="auto">Auto (solid for NSP, block for XCI)</option>
+                                                    <option value="solid">Solid (best ratio, not randomly readable)</option>
+                                                    <option value="block">Block (random read access, slightly larger)</option>
+                                                </select>
+                                                <div class="form-text">Block compression allows streaming/mounting without full decompression.</div>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="compressBlockSizeInput" class="form-label">Block size exponent:</label>
+                                                <input type="number" class="form-control" min="14" max="32" id="compressBlockSizeInput">
+                                                <div class="form-text">Block size is <code>2^x</code> (<code>14</code>–<code>32</code>).
+                                                    Default: <code>20</code> (<code>1 MB</code>). Only used in block mode.</div>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="compressThreadsInput" class="form-label">Threads per file:</label>
+                                                <input type="number" class="form-control" min="0" max="64" id="compressThreadsInput">
+                                                <div class="form-text">Threads each compression task uses (<code>0</code> = automatic). Note: this multiplies with the
+                                                    number of workers — high values across many workers can oversubscribe the CPU.</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                        <div class="accordion mb-3" id="compressionAdvancedAccordion">
-                            <div class="accordion-item">
-                                <h2 class="accordion-header">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#compressionAdvanced" aria-expanded="false" aria-controls="compressionAdvanced">
-                                        Advanced compression options
-                                    </button>
-                                </h2>
-                                <div id="compressionAdvanced" class="accordion-collapse collapse" data-bs-parent="#compressionAdvancedAccordion">
-                                    <div class="accordion-body">
-                                        <div class="mb-3 form-check">
-                                            <input type="checkbox" class="form-check-input" id="compressLongDistanceCheck">
-                                            <label class="form-check-label" for="compressLongDistanceCheck">Long-distance mode</label>
-                                            <div class="form-text">Enables zstandard long-distance matching for a better ratio on large files, at higher memory use.</div>
-                                        </div>
-                                        <div class="mb-3">
-                                            <label for="compressModeSelect" class="form-label">Compression mode:</label>
-                                            <select class="form-select" id="compressModeSelect">
-                                                <option value="auto">Auto (solid for NSP, block for XCI)</option>
-                                                <option value="solid">Solid (best ratio, not randomly readable)</option>
-                                                <option value="block">Block (random read access, slightly larger)</option>
-                                            </select>
-                                            <div class="form-text">Block compression allows streaming/mounting without full decompression.</div>
-                                        </div>
-                                        <div class="mb-3">
-                                            <label for="compressBlockSizeInput" class="form-label">Block size exponent:</label>
-                                            <input type="number" class="form-control" min="14" max="32" id="compressBlockSizeInput">
-                                            <div class="form-text">Block size is <code>2^x</code> (<code>14</code>–<code>32</code>).
-                                                Default: <code>20</code> (<code>1 MB</code>). Only used in block mode.</div>
-                                        </div>
-                                        <div class="mb-3">
-                                            <label for="compressThreadsInput" class="form-label">Threads per file:</label>
-                                            <input type="number" class="form-control" min="0" max="64" id="compressThreadsInput">
-                                            <div class="form-text">Threads each compression task uses (<code>0</code> = automatic). Note: this multiplies with the
-                                                number of workers — high values across many workers can oversubscribe the CPU.</div>
+                        <div id="hacbrewpacklzCompressionOptions" class="d-none">
+                            <div class="alert alert-warning d-none" id="hacbrewpacklzStatusAlert" role="alert"></div>
+                            <div class="row g-3 align-items-center mb-3">
+                                <div class="col-auto">
+                                    <label class="col-form-label" for="hbpLevelInput">LZ4 compression level</label>
+                                </div>
+                                <div class="col-auto">
+                                    <input type="number" min="1" max="12" class="form-control" id="hbpLevelInput" style="width:100px;">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-text">LZ4 level (<code>1</code>–<code>12</code>): <code>1</code>–<code>2</code> are fastest LZ4,
+                                        <code>3</code>–<code>12</code> are LZ4 HC (smaller, slower). Default: <code>9</code>.</div>
+                                </div>
+                            </div>
+                            <div class="accordion mb-3" id="hbpAdvancedAccordion">
+                                <div class="accordion-item">
+                                    <h2 class="accordion-header">
+                                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
+                                            data-bs-target="#hbpAdvanced" aria-expanded="false" aria-controls="hbpAdvanced">
+                                            Advanced hacBrewPackLZ options
+                                        </button>
+                                    </h2>
+                                    <div id="hbpAdvanced" class="accordion-collapse collapse" data-bs-parent="#hbpAdvancedAccordion">
+                                        <div class="accordion-body">
+                                            <div class="mb-3">
+                                                <label for="hbpBlockSizeSelect" class="form-label">Compression block size:</label>
+                                                <select class="form-select" id="hbpBlockSizeSelect">
+                                                    <option value="4K">4K</option>
+                                                    <option value="8K">8K</option>
+                                                    <option value="16K">16K</option>
+                                                    <option value="32K">32K</option>
+                                                    <option value="64K">64K (default)</option>
+                                                </select>
+                                                <div class="form-text">RomFS LZ4 block size. Default: <code>64K</code> (best ratio).</div>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="hbpThreadsInput" class="form-label">Threads per file:</label>
+                                                <input type="number" class="form-control" min="0" max="64" id="hbpThreadsInput">
+                                                <div class="form-text">Threads hacBrewPackLZ uses (<code>0</code> = all logical cores).</div>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="hbpBinaryPathInput" class="form-label">hacBrewPackLZ binary path:</label>
+                                                <input type="text" class="form-control" id="hbpBinaryPathInput"
+                                                    placeholder="Auto-detect (PATH or config directory)">
+                                                <div class="form-text">Optional path to the <code>hacbrewpacklz</code> executable.
+                                                    Leave empty to search <code>PATH</code>, <code>HACBREWPACKLZ_PATH</code>, and the config directory.</div>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -1392,16 +1456,44 @@
         });
     }
 
+    function updateCompressionBackendUI() {
+        const backend = getInputVal("compressionBackendSelect") || "nsz";
+        $("#nszCompressionOptions").toggleClass("d-none", backend !== "nsz");
+        $("#hacbrewpacklzCompressionOptions").toggleClass("d-none", backend !== "hacbrewpacklz");
+    }
+
+    function updateHacbrewpacklzStatus(status) {
+        const alert = $("#hacbrewpacklzStatusAlert");
+        if (!status) {
+            alert.addClass("d-none");
+            return;
+        }
+        if (status.available) {
+            alert.removeClass("alert-warning d-none").addClass("alert-info")
+                .text("hacBrewPackLZ detected: " + status.path);
+        } else {
+            alert.removeClass("alert-info d-none").addClass("alert-warning")
+                .text(status.error || "hacBrewPackLZ binary not found. Place hacbrewpacklz on PATH or in the config directory, or configure its path below.");
+        }
+    }
+
     function submitLibraryManagementSettings() {
         $('#submitLibraryManagementSettingsBtn').prop('disabled', true);
         data = {
             compression: {
                 enabled: getCheckboxStatus("compressFilesCheck"),
+                backend: getInputVal("compressionBackendSelect") || "nsz",
                 level: parseInt(getInputVal("compressionLevelInput")),
                 long_distance: getCheckboxStatus("compressLongDistanceCheck"),
                 mode: getInputVal("compressModeSelect"),
                 block_size_exponent: parseInt(getInputVal("compressBlockSizeInput")),
-                threads: parseInt(getInputVal("compressThreadsInput"))
+                threads: parseInt(getInputVal("compressThreadsInput")),
+                hacbrewpacklz: {
+                    level: parseInt(getInputVal("hbpLevelInput")) || 9,
+                    block_size: getInputVal("hbpBlockSizeSelect") || "64K",
+                    threads: parseInt(getInputVal("hbpThreadsInput")) || 0,
+                    binary_path: (getInputVal("hbpBinaryPathInput") || "").trim()
+                }
             },
             verification: {
                 enabled: getCheckboxStatus("verifyFilesCheck"),
@@ -1433,6 +1525,10 @@
             success: function (result) {
                 if (!result['success']) {
                     console.log('Not Success!');
+                } else {
+                    $.getJSON("/api/settings", function (fresh) {
+                        updateHacbrewpacklzStatus(fresh['hacbrewpacklz']);
+                    });
                 }
                 $('#submitLibraryManagementSettingsBtn').prop('disabled', false);
             }
@@ -1584,11 +1680,20 @@
             // Populate library management settings
             const compression = librarySettings['management']['compression'];
             $("#compressFilesCheck").prop("checked", compression['enabled']);
+            setInputVal("compressionBackendSelect", compression['backend'] || "nsz");
             setInputVal("compressionLevelInput", compression['level']);
             $("#compressLongDistanceCheck").prop("checked", compression['long_distance']);
             setInputVal("compressModeSelect", compression['mode']);
             setInputVal("compressBlockSizeInput", compression['block_size_exponent']);
             setInputVal("compressThreadsInput", compression['threads']);
+            const hbp = compression['hacbrewpacklz'] || {};
+            setInputVal("hbpLevelInput", hbp['level'] ?? 9);
+            setInputVal("hbpBlockSizeSelect", hbp['block_size'] || "64K");
+            setInputVal("hbpThreadsInput", hbp['threads'] ?? 0);
+            setInputVal("hbpBinaryPathInput", hbp['binary_path'] || "");
+            $("#compressionBackendSelect").on("change", updateCompressionBackendUI);
+            updateCompressionBackendUI();
+            updateHacbrewpacklzStatus(result['hacbrewpacklz']);
             const verification = librarySettings['management']['verification'];
             $("#verifyFilesCheck").prop("checked", verification['enabled']);
             $("input[name='verificationDepth'][value='" + verification['depth'] + "']").prop("checked", true);

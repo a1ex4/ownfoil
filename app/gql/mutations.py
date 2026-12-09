@@ -25,7 +25,7 @@ from constants import COMPRESS_EXT
 
 from .docs import desc, described, described_mutation
 from .resolvers import resolve_task, resolve_title
-from .types import Task, Title
+from .types import CompressionBackend, Task, Title
 
 
 class NotAuthorized(Exception):
@@ -160,8 +160,12 @@ class Mutation:
         self, info: Info,
         file_id: Annotated[strawberry.ID, strawberry.argument(
             description="Primary key of the file to compress.")],
+        backend: Annotated[Optional[CompressionBackend], strawberry.argument(
+            description="Compression backend to use (`NSZ` or `HACBREWPACKLZ`). Defaults to "
+                        "the configured setting when omitted.")] = None,
     ) -> Optional[Task]:
-        """Compress one file to NSZ/XCZ, whether or not automatic compression is on."""
+        """Compress one file using the selected or configured compression backend, whether or
+        not automatic compression is on."""
         import tasks as tasks_mod
         from db import Files, db
         _require_admin(info.context)
@@ -172,7 +176,10 @@ class Mutation:
             raise MutationFailed("File is already compressed")
         if file.extension not in COMPRESS_EXT:
             raise MutationFailed("File type cannot be compressed")
-        task, _ = tasks_mod.enqueue_task('compress_file', {'file_id': int(file_id), 'manual': True})
+        payload = {'file_id': int(file_id), 'manual': True}
+        if backend is not None:
+            payload['backend'] = backend.value
+        task, _ = tasks_mod.enqueue_task('compress_file', payload)
         return _task_by_id(task.id, info)
 
     @described_mutation
@@ -181,7 +188,7 @@ class Mutation:
         file_id: Annotated[strawberry.ID, strawberry.argument(
             description="Primary key of the file to decompress.")],
     ) -> Optional[Task]:
-        """Decompress one file back to NSP/XCI."""
+        """Decompress one file back to a plain NSP or XCI."""
         import tasks as tasks_mod
         from db import Files, db
         _require_admin(info.context)
