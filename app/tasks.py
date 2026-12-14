@@ -15,7 +15,7 @@ from containers import nacp
 from containers import verification as verification_lib
 from constants import COMPRESS_EXT, DECOMPRESS_EXT
 from db import (
-    db, Task, Files, Apps, Libraries, Titles, get_library_id, get_library_path, get_library_file_paths,
+    db, Task, Files, Apps, IgnoredEvent, Libraries, Titles, get_library_id, get_library_path, get_library_file_paths,
     get_libraries, add_title_id_in_db, get_title_id_db_id, add_file_to_app,
     file_exists_in_db, update_file_path, delete_file_by_filepath,
     delete_files_under_dir, add_ignored_event, pop_ignored_event,
@@ -474,6 +474,8 @@ def cleanup_tasks():
         task.completed_at = datetime.datetime.utcnow()
         logger.info(f"Reset stale task {task.id} ({task.task_name})")
 
+    # The watcher is not running yet, so no mark from a previous run can ever be consumed
+    IgnoredEvent.query.delete()
     db.session.commit()
 
     # Sweep leftover output from any (de)compression interrupted by the restart.

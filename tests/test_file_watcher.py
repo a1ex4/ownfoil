@@ -429,6 +429,28 @@ def test_watcher_routes_by_filesystem(monkeypatch, tmp_path):
         w.stop()
 
 
+def test_watcher_starts_every_emitter(monkeypatch, tmp_path):
+    """Paths scheduled before and after run() (app.init's order) all get a live emitter."""
+    _stub_settings(monkeypatch,
+                   get_library_paths=lambda: [],
+                   get_watcher_config=lambda: {"enabled": True, "polling_interval": 5})
+    monkeypatch.setattr(file_watcher, "is_network_path", lambda p: False)
+
+    before, after = tmp_path / "before", tmp_path / "after"
+    before.mkdir()
+    after.mkdir()
+    w = file_watcher.Watcher(lambda evs: None)
+    w.add_file_callback(str(tmp_path / "settings.yaml"), lambda: None)
+    w.add_directory(str(before))
+    w.run()
+    try:
+        w.add_directory(str(after))
+        assert len(w.native.emitters) == 3
+        assert all(e.is_alive() for e in w.native.emitters)
+    finally:
+        w.stop()
+
+
 def test_watcher_skips_disabled_path(monkeypatch, tmp_path):
     """A path whose watcher is disabled is not scheduled on any observer."""
     _stub_settings(monkeypatch,

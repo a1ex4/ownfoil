@@ -462,9 +462,15 @@ def test_cleanup_clears_pending_and_fails_running(env):
     waiting = task("process_library", "waiting_for_children")
     db.session.commit()
     running_id, waiting_id = running.id, waiting.id
+    add_ignored_event("/lib/a [NSP]/a.nsp", "/lib/a/a [0100000000010000][v0].nsp")  # mark no watcher consumed
+    partial = str(env.lib_dir / "Half.nsz")
+    open(partial, "wb").close()
+    add_temp_file(partial)
 
     tasks.cleanup_tasks()
 
+    assert IgnoredEvent.query.count() == 0                          # stale and purge marks gone
+    assert not os.path.exists(partial)
     assert Task.query.filter_by(status="pending").count() == 0     # entire queue cleared
     assert db.session.get(Task, running_id).status == "failed"     # interrupted run failed
     assert db.session.get(Task, waiting_id).status == "failed"

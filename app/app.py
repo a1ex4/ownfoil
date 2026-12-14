@@ -28,14 +28,11 @@ from clients import CyberFoilClient, TinfoilClient, SphairaClient
 
 def init():
     global watcher
-    global watcher_thread
-    # Create the file watcher and register callbacks BEFORE starting the observer
+    # Start the observer synchronously: a path scheduled while it is still starting never gets a live emitter
     logger.info('Initializing File Watcher...')
     watcher = Watcher(on_library_change)
     watcher.add_file_callback(CONFIG_FILE, on_settings_change)
-    watcher_thread = threading.Thread(target=watcher.run)
-    watcher_thread.daemon = True
-    watcher_thread.start()
+    watcher.run()
 
     # Start UDP discovery for clients on the LAN
     discovery.reconcile()
@@ -53,7 +50,6 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 ## Global variables
 watcher = None
-watcher_thread = None
 pool = None  # Set by entrypoint after WorkerPool is created
 
 # Configure logging
