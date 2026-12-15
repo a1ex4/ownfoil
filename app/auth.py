@@ -298,7 +298,7 @@ def login():
         next_url = safe_next(request.args.get('next', ''))
         if current_user.is_authenticated:
             return redirect(next_url)
-        return render_template('login.html', title='Login')
+        return render_template('login.html', title='Login', next_url=next_url)
         
     # login code goes here
     username = request.form.get('user')
@@ -312,7 +312,7 @@ def login():
     # take the user-supplied password, hash it, and compare it to the hashed password in the database
     if not user or not verify_password(user.password, password):
         logger.warning(f'Incorrect login for user {username}')
-        return redirect(url_for('auth.login')) # if the user doesn't exist or password is wrong, reload the page
+        return redirect(url_for('auth.login', next=next_url)) # if the user doesn't exist or password is wrong, reload the page
 
     # if the above check passes, then we know the user has the right credentials
     logger.info(f'Sucessfull login for user {username}')
@@ -436,7 +436,6 @@ def signup_post():
 
 
 @auth_blueprint.route('/logout')
-@login_required
 def logout():
     logout_user()
     return redirect('/')
