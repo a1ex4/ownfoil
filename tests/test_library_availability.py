@@ -66,7 +66,7 @@ def env(tmp_path, monkeypatch):
             s["library"]["paths"] = list(roots)
 
         def seed(name, library=0, version="0", app_type="BASE", **columns):
-            path = os.path.join(roots[library], name)
+            path = os.path.normpath(os.path.join(roots[library], name))
             with open(path, "wb") as fh:
                 fh.write(b"x")
             f = Files(library=libraries[library], filepath=path, filename=os.path.basename(name),
