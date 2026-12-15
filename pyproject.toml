@@ -23,7 +23,7 @@ dependencies = [
     "flask-sock==0.7.0",
     "flask-sqlalchemy==3.1.1",
     "gunicorn==27.0.1 ; sys_platform != 'win32'",
-    "nstools==2.0.0b7",
+    "nstools==2.0.0",
     "nsz==5.0.0",
     "pillow==13.0.0",
     "pyyaml==6.0.4",
