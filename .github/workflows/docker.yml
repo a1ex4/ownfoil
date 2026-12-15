@@ -2,6 +2,11 @@ name: Publish multi arch Docker image
 
 on:
   workflow_dispatch:
+    inputs:
+      arm:
+        description: 'Also build 32-bit ARM, published as <branch>-arm'
+        type: boolean
+        default: false
   push:
     branches:
       - '**'
@@ -52,18 +57,27 @@ jobs:
           tags: |
             type=ref,event=tag
             type=raw,value=latest,enable=${{ env.IS_NEWEST == 'true' }}
-            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/master' }}
+            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/master' && !inputs.arm }}
+            type=ref,event=branch,suffix=-arm,enable=${{ inputs.arm == true }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ env.IS_NEWEST == 'true' }}
 
       - name: Set platforms based on branch or tag
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/* || "${{ inputs.arm }}" == "true" ]]; then
             echo "PLATFORMS=linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6" >> $GITHUB_ENV
           else
             echo "PLATFORMS=linux/amd64,linux/arm64" >> $GITHUB_ENV
           fi
+
+      - name: Smoke test the image on every platform
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: test
+          platforms: ${{ env.PLATFORMS }}
+          push: false
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7

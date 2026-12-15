@@ -208,6 +208,8 @@ In the compose file it is the `image` line:
 
 Every branch of this repository is published under its own name too, i.e. `a1ex4/ownfoil:fix-something`, to test a fix before it is released.
 
+32-bit ARM images (`arm/v7` and `arm/v6`) are only built for releases.
+
 ## uv
 
 Ownfoil is published on PyPI from `2.4.0` onwards, so a version is pinned like for any Python package:
