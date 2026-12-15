@@ -421,6 +421,32 @@ def test_a_container_holding_several_contents_picks_the_newest_of_them(install, 
     assert stored == expected
 
 
+def _rebuilt(content):
+    """The same build of the same content, saying something else."""
+    return {**content, "name": "Rebuilt", "publisher": "Rebuilt", "icon": _jpeg("white")}
+
+
+@pytest.mark.parametrize("replacement, expected", [
+    (_rebuilt(NEW_UPDATE), _rebuilt(NEW_UPDATE)),
+    (_rebuilt(OLD_UPDATE), NEW_UPDATE),
+    (_rebuilt(BASE), NEW_UPDATE),
+], ids=["newest", "older-update", "base"])
+def test_a_replaced_file_only_refreshes_the_record_if_no_newer_build_supplied_it(
+        install, replacement, expected):
+    import tasks as tasks_mod
+    from db import Files
+
+    for content in (BASE, OLD_UPDATE, NEW_UPDATE):
+        _extract(install, content)
+
+    with install.app_context():
+        name = f"{replacement['app_id']}[v{replacement['version']}].nsp"
+        tasks_mod._store_metadata(Files.query.filter_by(filename=name).one(), [replacement])
+
+    stored, wanted = _stored(install, expected)
+    assert stored == wanted
+
+
 def test_an_icon_that_cannot_be_stored_keeps_the_name_and_publisher(install):
     from db import Files, list_title_overrides
     from titledb.schema import SOURCE_EXTRACT

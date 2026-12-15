@@ -494,34 +494,47 @@ def test_verify_stage_converges_when_nstools_raises(env):
 
 # --- invalidation ----------------------------------------------------------------------------
 
-def test_content_change_clears_the_verdicts(env):
-    """The verdicts describe the bytes that were there; new bytes need a new verdict."""
-    env.monkeypatch.setattr(tasks, "enqueue_task", lambda *a, **k: None)
-    f = env.seed(signature_valid=True, hash_valid=True)
-    fid, path = f.id, f.filepath
+def _overwrite(env, path):
     with open(path, "wb") as fh:
         fh.write(b"DIFFERENT PAYLOAD")
-
     tasks.handle_file_added_task(library_path=str(env.lib_dir), filepath=path)
+
+
+def _rename_over(env, path):
+    """How a download client finishes: a temp name, renamed onto the final one."""
+    temp = f"{path}.dl"
+    with open(temp, "wb") as fh:
+        fh.write(b"DIFFERENT PAYLOAD")
+    os.replace(temp, path)
+    tasks.handle_file_moved_task(library_path=str(env.lib_dir), src_path=temp, dest_path=path)
+
+
+@pytest.mark.parametrize("replace", [_overwrite, _rename_over])
+def test_content_change_resets_the_file(env, replace):
+    """Verdicts, identification and extracted metadata all describe the bytes that were there."""
+    queued = []
+    env.monkeypatch.setattr(tasks, "enqueue_task", lambda name, *a, **k: queued.append(name))
+    f = env.seed(signature_valid=True, hash_valid=True, metadata_extracted=True)
+    fid, path, added_at = f.id, f.filepath, f.added_at
+
+    replace(env, path)
 
     f = db.session.get(Files, fid)
     assert f.signature_valid is None and f.hash_valid is None and f.hash_modified is None
     assert f.verification_error is None and f.verified_at is None
+    assert f.identified is False and f.metadata_extracted is False
+    assert (f.size, f.mtime) == (os.path.getsize(path), os.path.getmtime(path))
+    assert f.added_at == added_at
+    assert queued == ["process_file"]
 
 
-def test_content_change_clears_the_extracted_metadata(env):
-    """Extraction read those same bytes: the name, publisher and icon it filed describe
-    a payload that is no longer there, so the file has to be read again."""
-    env.monkeypatch.setattr(tasks, "enqueue_task", lambda *a, **k: None)
-    f = env.seed(metadata_extracted=True)
-    fid, path = f.id, f.filepath
-    with open(path, "wb") as fh:
-        fh.write(b"DIFFERENT PAYLOAD")
+def test_a_new_file_renamed_into_place_is_added(env):
+    queued = []
+    env.monkeypatch.setattr(tasks, "enqueue_task", lambda name, *a, **k: queued.append(name))
 
-    tasks.handle_file_added_task(library_path=str(env.lib_dir), filepath=path)
+    _rename_over(env, str(env.lib_dir / "New.nsp"))
 
-    f = db.session.get(Files, fid)
-    assert f.metadata_extracted is False
+    assert queued == ["add_file"]
 
 
 def test_compression_preserves_the_verdicts(env):

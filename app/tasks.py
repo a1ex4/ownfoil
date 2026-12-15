@@ -1401,7 +1401,8 @@ def handle_file_moved_task(library_path, src_path, dest_path, **kwargs):
     if file_exists_in_db(src_path):
         update_file_path(library_path, src_path, dest_path)
     else:
-        enqueue_task('add_file', {'library_path': library_path, 'filepath': dest_path})
+        # A finished download renamed into place, possibly over a file already in the library.
+        handle_file_added_task(library_path, dest_path)
 
 
 @register_task('handle_file_deleted')
