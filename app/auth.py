@@ -288,19 +288,23 @@ def init_users(app):
         if os.environ.get('USER_GUEST_NAME') is not None:
             init_user_from_environment(environment_name="USER_GUEST", admin=False)
 
+def safe_next(target):
+    """`target` if it is a path on this site, else '/'."""
+    return target if re.match(r'/(?![/\\])[^\x00-\x1f\\]*\Z', target) else '/'
+
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-        next_url = request.args.get('next', '')
+        next_url = safe_next(request.args.get('next', ''))
         if current_user.is_authenticated:
-            return redirect(next_url if len(next_url) else '/')
+            return redirect(next_url)
         return render_template('login.html', title='Login')
         
     # login code goes here
     username = request.form.get('user')
     password = request.form.get('password')
     remember = bool(request.form.get('remember'))
-    next_url = request.form.get('next', '')
+    next_url = safe_next(request.form.get('next', ''))
 
     user = User.query.filter_by(user=username).first()
 
@@ -314,7 +318,7 @@ def login():
     logger.info(f'Sucessfull login for user {username}')
     login_user(user, remember=remember)
 
-    return redirect(next_url if len(next_url) else '/')
+    return redirect(next_url)
 
 @auth_blueprint.route('/profile')
 @login_required
