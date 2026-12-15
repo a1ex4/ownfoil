@@ -24,6 +24,7 @@ class Watcher:
         # each network path gets a dedicated PollingObserver with its own interval.
         self.native = Observer()
         self.scheduler_map = {}  # directory -> (observer, watch)
+        self._identities = {}  # directory -> (device, inode) it was watched as
         self._lock = threading.RLock()  # guards scheduler_map/directories/_watcher_config
         self._started = False
         self._watcher_config = self._snapshot_config()  # last-seen global watcher config
@@ -66,6 +67,7 @@ class Watcher:
             else:
                 observer = self.native
                 logger.info(f'Watching {directory} via native observer (local filesystem).')
+            self._identities[directory] = self._identity(directory)
             watch = observer.schedule(self.event_handler, directory, recursive=True)
             self.scheduler_map[directory] = (observer, watch)
             self.directories.add(directory)
@@ -94,6 +96,30 @@ class Watcher:
             self.event_handler.remove_directory(directory)
             logger.info(f'Removed {directory} from watchdog monitoring.')
             return True
+
+    @staticmethod
+    def _identity(directory):
+        st = os.stat(directory)
+        return st.st_dev, st.st_ino
+
+    def _is_stale(self, directory):
+        """Whether a watch went blind: a poller dies with its root, a native watch stays on a
+        folder that was since replaced or mounted over."""
+        observer, watch = self.scheduler_map[directory]
+        if observer is self.native:
+            return self._identities[directory] != self._identity(directory)
+        return not any(e.is_alive() for e in observer.emitters)
+
+    def refresh_directory(self, directory):
+        """Make sure a directory is watched as configured. Returns whether a blind watch was replaced."""
+        from settings import get_watcher_config
+        with self._lock:
+            stale = directory in self.directories and self._is_stale(directory)
+            if stale:
+                self.remove_directory(directory)
+            if directory not in self.directories and get_watcher_config()['enabled']:
+                self.add_directory(directory)
+            return stale
 
     def _snapshot_config(self):
         """Current global watcher config (enabled/interval)."""

@@ -9,6 +9,7 @@ update" badges for content the user now owns.
 Assertions are on the observable contract - 304 vs 200 - not on how the hash is built.
 """
 
+import datetime
 import json
 import types
 
@@ -131,6 +132,10 @@ def _start_a_task(session):
                      input_hash="x"))
 
 
+def _lose_a_library(session):
+    session.query(Libraries).update({"unavailable_since": datetime.datetime(2026, 1, 1)})
+
+
 IN_PLACE_CHANGES = [
     ("title flags flipped by a scan", _flip_title_flags),
     ("an update becomes owned",       _own_the_update),
@@ -139,6 +144,7 @@ IN_PLACE_CHANGES = [
     ("a file is re-identified",       _reidentify_file),
     ("a file is compressed in place", _compress_a_file),
     ("a task reports progress",       _start_a_task),
+    ("a library becomes unavailable", _lose_a_library),
 ]
 
 

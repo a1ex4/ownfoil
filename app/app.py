@@ -4,6 +4,7 @@ from flask_login import LoginManager
 from flask_sock import Sock
 from functools import wraps
 from file_watcher import Watcher
+from library_monitor import LibraryMonitor
 import threading
 import logging
 import sys
@@ -27,7 +28,7 @@ import secrets
 from clients import CyberFoilClient, TinfoilClient, SphairaClient
 
 def init():
-    global watcher
+    global watcher, monitor
     # Start the observer synchronously: a path scheduled while it is still starting never gets a live emitter
     logger.info('Initializing File Watcher...')
     watcher = Watcher(on_library_change)
@@ -40,6 +41,9 @@ def init():
     # init libraries
     library_paths = get_library_paths()
     init_libraries(app, watcher, library_paths)
+    monitor = LibraryMonitor(app, watcher)
+    monitor.check()
+    monitor.start()
 
     # Enqueue initial titledb update (re-enqueues itself on completion)
     with app.app_context():
@@ -50,6 +54,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 ## Global variables
 watcher = None
+monitor = None
 pool = None  # Set by entrypoint after WorkerPool is created
 
 # Configure logging
@@ -91,6 +96,17 @@ def on_settings_change():
         # which holds the observer lock that schedule/unschedule also need.
         threading.Thread(target=watcher.reconcile, daemon=True).start()
 
+def library_went_away(path):
+    """Whether a deletion under path is really its library going away, flagging it if so."""
+    library = unavailable_library_at(path)
+    if library is None:
+        return False
+    mark_library_unavailable(library)
+    if monitor is not None:
+        # Detaching the watch joins its observer, whose dispatch thread this runs on
+        monitor.wake()
+    return True
+
 def on_library_change(events):
     """Enqueue individual tasks per file event, skipping ignored events."""
     with app.app_context():
@@ -107,7 +123,7 @@ def on_library_change(events):
                 if is_temp_file(event.src_path) and not file_exists_in_db(event.src_path):
                     continue
                 # Probed now as well as in the task, which may only run once the share is back.
-                if unavailable_library_at(event.src_path):
+                if library_went_away(event.src_path):
                     continue
                 tasks_mod.enqueue_task('handle_file_deleted', {
                     'filepath': event.src_path,
@@ -138,7 +154,7 @@ def on_library_change(events):
                 })
             elif event.type == 'dir_deleted':
                 # A folder was moved out/removed; its files are gone, delete them by path prefix.
-                if unavailable_library_at(event.src_path):
+                if library_went_away(event.src_path):
                     continue
                 tasks_mod.enqueue_task('handle_dir_deleted', {'dirpath': event.src_path})
 
@@ -522,6 +538,7 @@ def library_paths_api():
         }
     elif request.method == 'GET':
         resp = {'success': True, 'errors': [], 'paths': get_library_paths(),
+                'unavailable': [lib.path for lib in get_libraries() if lib.unavailable_since],
                 'watcher': get_watcher_config()}
     elif request.method == 'DELETE':
         data = request.json

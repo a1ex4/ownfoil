@@ -237,13 +237,14 @@ def add_library_complete(app, watcher, path):
         return True, []
 
 def remove_library_complete(app, watcher, path):
-    """Remove a library: stop watching, drop from settings, enqueue DB cleanup task."""
+    """Remove a library: drop from settings, stop watching, enqueue DB cleanup task."""
     from settings import delete_library_path_from_settings
     import tasks as tasks_mod
 
     with app.app_context():
-        watcher.remove_directory(path)
+        # Settings first: the library monitor re-attaches any configured path
         success, errors = delete_library_path_from_settings(path)
+        watcher.remove_directory(path)
         if success:
             tasks_mod.enqueue_task('remove_library', {'library_path': path})
         return success, errors

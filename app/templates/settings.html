@@ -769,8 +769,10 @@
                     // inline handler, makes the browser eat backslashes in Windows paths (issue #297).
                     const scanBtn = $('<button type="button" class="btn btn-outline-info btn-sm scanBtn"><i class="bi bi-arrow-clockwise"></i></button>').attr('data-bs-path', path);
                     const deleteBtn = $('<button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#deletePathModal"><i class="bi bi-x-circle"></i></button>').attr('data-bs-path', path);
+                    const badge = result.unavailable.includes(path)
+                        ? $('<span class="badge text-bg-warning ms-2" title="Missing or empty. Its files are kept until it is back.">Unavailable</span>') : '';
                     $('#pathsTable tbody').append(
-                        $('<tr>').append($('<td>').text(path), $('<td>').append(scanBtn, ' ', deleteBtn)));
+                        $('<tr>').append($('<td>').text(path).append(badge), $('<td>').append(scanBtn, ' ', deleteBtn)));
                 })
             }
             const watcher = result.watcher || { enabled: true, polling_interval: 60 };

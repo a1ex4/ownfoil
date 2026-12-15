@@ -77,6 +77,8 @@ def main():
         stop_discovery()
         if app_mod.pool is not None:
             app_mod.pool.shutdown()
+        if app_mod.monitor is not None:
+            app_mod.monitor.stop()
         if app_mod.watcher is not None:
             app_mod.watcher.stop()
 

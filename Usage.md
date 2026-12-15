@@ -59,6 +59,8 @@ Admin only, to manage library files; actions run as [tasks](#tasks-page). The ti
 
 The search box matches a title's name or id, or a file name. `Filter` adds filters on the content type, the format, the verification status, how the file was identified, whether it is compressed or organized, and its library when you have several. Each filter shows as a chip: click it to change what it matches, or its cross to remove it.
 
+When a library is [unavailable](#paths), a notice above the tiles names it, its files are marked `Unavailable`, and no action can run on them until it is back.
+
 ## Tasks page
 
 Everything Ownfoil does in the background is a task, and this page shows them live: what is queued, what is running with its progress, what is scheduled to run later, and what failed. Failed tasks stay until you dismiss them, so you can see what went wrong earlier.
@@ -188,6 +190,8 @@ Add the directories containing your content here. The path has to already exist 
 
 Ownfoil scans a path as soon as you add it, looking for `nsp`, `nsz`, `xci` and `xcz` files. The arrows button on a row rescans that one path, and `Scan library` rescans all of them. If enabled, the file watcher below detects changes automatically.
 
+A path that goes missing, or no longer contains any game while your library has files for it, is marked `Unavailable`: a share that isn't mounted, or an unplugged drive. Its files stay in your library with their verification results, hidden from clients, and the path is rescanned once it is back. If you emptied it on purpose, remove the path to drop its files.
+
 ### File watcher
 
 | Setting | Default | Description |
@@ -195,7 +199,7 @@ Ownfoil scans a path as soon as you add it, looking for `nsp`, `nsz`, `xci` and 
 | `Enable file watcher` | enabled | Watch your library paths for changes. |
 | `Polling interval` | `60` seconds | How often network paths are checked. |
 
-Files moved, renamed, added or removed are reflected directly in your library, without a scan.
+Files moved, renamed, added or removed are reflected directly in your library, without a scan. When a path becomes [unavailable](#paths), watching stops, and resumes once it is back.
 
 Local directories are watched through the operating system, which notifies Ownfoil the moment something changes and costs nothing while idle, the polling interval is not used for them at all. Network filesystems (NFS, SMB, a mapped Windows drive) cannot do that, so they are checked at the interval you set instead, which is why a change on a NAS takes up to one interval to show up. Lower it if you want your library to react faster, at the cost of walking the whole tree more often.
 

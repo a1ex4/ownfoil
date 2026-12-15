@@ -1,17 +1,22 @@
 """A library whose root goes away keeps its rows, verdicts and settings; a real deletion is still pruned (#395)."""
 import os
 import shutil
+import time
 import types
 
 import pytest
 
 import app as app_mod
+import file_watcher
 import settings as settings_mod
 import tasks
 from app import create_app
-from db import (db, Apps, Files, Libraries, Task, TempFile, Titles, add_temp_file, library_available,
-                purge_temp_files)
+from clients.sphaira import SphairaClient
+from db import (db, Apps, Files, Libraries, Task, TempFile, Titles, add_temp_file, get_filtered_files,
+                library_available, mark_library_unavailable, purge_temp_files)
+from gql.resolvers import _hydrate_app_download
 from library import init_libraries, outdated_update_files
+from library_monitor import LibraryMonitor
 from utils import delete_empty_folders
 
 
@@ -217,6 +222,98 @@ def test_an_identification_cut_short_by_an_outage_is_retried(env, monkeypatch, o
         tasks.process_file_task(f.id)
 
     assert db.session.get(Files, f.id).identification_attempts == attempts
+
+
+@pytest.fixture(params=["native", "polling"])
+def monitored(env, monkeypatch, request):
+    """The real monitor and watcher over the library, under both observer backends."""
+    monkeypatch.setattr(file_watcher, "is_network_path", lambda path: request.param == "polling")
+    monkeypatch.setattr(settings_mod, "get_watcher_config",
+                        lambda: {"enabled": True, "polling_interval": 0.1})
+    f = env.seed("Game/a.nsp")
+    watcher = file_watcher.Watcher(lambda events: None)
+    watcher.run()
+    init_libraries(env.app, watcher, env.roots)
+    monitor = LibraryMonitor(env.app, watcher)
+    monitor.check()
+    yield types.SimpleNamespace(env=env, root=env.roots[0], watcher=watcher, check=monitor.check, file=f)
+    watcher.stop()
+
+
+def _state(m):
+    """(library flagged, library watched, tasks queued)"""
+    db.session.expire_all()
+    library = Libraries.query.filter_by(path=m.root).one()
+    return (library.unavailable_since is not None, m.root in m.watcher.directories,
+            sorted(t.task_name for t in Task.query.all()))
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_the_monitor_detaches_then_rescans(monitored, outage):
+    assert _state(monitored) == (False, True, [])
+
+    OUTAGES[outage](monitored.root)
+    monitored.check()
+    assert _state(monitored) == (True, False, [])
+
+    _back(monitored.root)
+    monitored.check()
+    assert _state(monitored) == (False, True, ["process_library", "scan_library"])
+
+
+def test_an_outage_between_two_checks_is_caught(monitored):
+    """Neither watch survives its root being replaced, and no probe saw it happen."""
+    shutil.copytree(monitored.root, f"{monitored.root}.copy")
+    _gone(monitored.root)
+    time.sleep(0.5)
+    os.rename(f"{monitored.root}.copy", monitored.root)
+
+    monitored.check()
+
+    assert _state(monitored) == (False, True, ["process_library", "scan_library"])
+
+
+def test_a_watcher_delete_during_an_outage_flags_the_library(env):
+    """So the rescan happens even if the share is back before the monitor looks."""
+    path = env.seed("a.nsp").filepath
+    _empty(env.roots[0])
+    _watcher("deleted", env, path)
+    assert Libraries.query.filter_by(path=env.roots[0]).one().unavailable_since is not None
+
+
+def _flag(env, index):
+    mark_library_unavailable(Libraries.query.filter_by(path=env.roots[index]).one())
+
+
+def test_clients_are_not_shown_files_of_an_unavailable_library(env):
+    env.seed("a.nsp")
+    env.seed("b.nsp", library=1)
+    _flag(env, 0)
+
+    assert [f.filename for f in get_filtered_files()] == ["b.nsp"]
+    assert [f.filename for f in get_filtered_files("base")] == ["b.nsp"]
+    with env.app.test_request_context():
+        served = {name: SphairaClient({})._serve_file(name).headers.get("Content-Disposition")
+                  or SphairaClient({})._serve_file(name).mimetype for name in ("a.nsp", "b.nsp")}
+    assert served["a.nsp"] == "text/html" and served["b.nsp"] != "text/html"
+
+
+def test_the_download_url_names_a_copy_that_can_be_reached(env):
+    best = env.seed("a.nsp", compressed=True)
+    other = env.seed("b.nsp", library=1)
+    app = best.apps[0]
+    app.files.append(other)
+    db.session.commit()
+
+    tokens = []
+    for index in (None, 0, 1):
+        if index is not None:
+            _flag(env, index)
+        loaded = types.SimpleNamespace(download_token_loaded=None)
+        _hydrate_app_download([app.id], {app.id: loaded})
+        tokens.append(loaded.download_token_loaded)
+
+    assert tokens == [best.download_token, other.download_token, None]
 
 
 def test_a_partial_output_keeps_its_mark_until_it_can_be_removed(env):

@@ -40,7 +40,8 @@ SELECT * FROM
           COALESCE(SUM(worker_id), 0),
           SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END)
      FROM tasks),
-  (SELECT COUNT(*), COALESCE(MAX(id), 0) FROM media)
+  (SELECT COUNT(*), COALESCE(MAX(id), 0) FROM media),
+  (SELECT COUNT(*), COUNT(unavailable_since), COALESCE(MAX(unavailable_since), '') FROM libraries)
 """
 
 

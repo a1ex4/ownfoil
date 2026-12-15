@@ -122,6 +122,8 @@ class Libraries(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     path = db.Column(db.String, unique=True, nullable=False)
     last_scan = db.Column(db.DateTime)
+    # Null while available. For display and listings only: anything destructive calls library_available.
+    unavailable_since = db.Column(db.DateTime)
 
 class Files(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -543,13 +545,12 @@ def get_all_apps():
     return apps_list
 
 def get_filtered_files(content_filter=None) -> list:
-    """Get files from database with optional content type filtering."""
+    """Get the files of available libraries with optional content type filtering."""
+    query = Files.query.filter(Files.library.has(unavailable_since=None))
 
-    if not content_filter:
-        # No filter: get all files regardless of identification status
-        query = Files.query
-    else:
-        query = Files.query.filter_by(identified=True)
+    # No filter: get all files regardless of identification status
+    if content_filter:
+        query = query.filter_by(identified=True)
 
         if content_filter == 'multi':
             query = query.filter_by(multicontent=True)
@@ -575,6 +576,12 @@ def unavailable_library_at(path):
     return next((lib for lib in get_libraries()
                  if (path_is_within(path, lib.path) or path_is_within(lib.path, path))
                  and not library_available(lib)), None)
+
+def mark_library_unavailable(library):
+    if library.unavailable_since is None:
+        logger.warning(f'Library {library.path} is unavailable, keeping its files until it is back.')
+        library.unavailable_since = datetime.datetime.utcnow()
+        db.session.commit()
 
 def add_library(library_path):
     stmt = insert(Libraries).values(path=library_path).on_conflict_do_nothing()
