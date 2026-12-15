@@ -25,6 +25,10 @@ def is_library_file(name):
         return False
     return any(name.endswith(f'.{ext}') for ext in ALLOWED_EXTENSIONS)
 
+def has_library_files(path):
+    """Whether any library file can be reached under path, stopping at the first one."""
+    return any(is_library_file(name) for _, _, names in os.walk(path, followlinks=True) for name in names)
+
 # Shared log format used by the app, workers and the Gunicorn logger
 LOG_FORMAT = '[%(asctime)s.%(msecs)03d] %(levelname)s (%(module)s) %(message)s'
 LOG_DATEFMT = '%Y-%m-%d %H:%M:%S'
@@ -296,10 +300,7 @@ def interval_string_to_timedelta(interval_str: str) -> Optional[timedelta]:
     return timedelta(**{unit_map.get(unit, 'hours'): interval_value})
 
 def delete_empty_folders(path):
-    """
-    Recursively deletes empty folders starting from the given path.
-    Considers folders containing only hidden files as empty.
-    """
+    """Recursively delete the empty folders under path, never path itself: an unmounted library is an empty folder."""
     if not os.path.isdir(path):
         return
 
@@ -309,23 +310,13 @@ def delete_empty_folders(path):
         # Traverse from bottom up to ensure child empty folders are deleted first
         for dirpath, dirnames, filenames in os.walk(path, topdown=False):
             # Check if the directory is truly empty (no subdirectories and no files)
-            if not dirnames and not filenames:
+            if not dirnames and not filenames and dirpath != path:
                 try:
                     os.rmdir(dirpath)
                     logging.getLogger('main').debug(f"Deleted empty directory: {dirpath}")
                     deleted_any_in_pass = True
                 except OSError as e:
                     logging.getLogger('main').error(f"Error deleting directory {dirpath}: {e}")
-
-        # After a full pass, check if the root path itself is now empty and can be deleted
-        # This handles cases where the initial 'path' becomes empty after its children are removed
-        if not os.listdir(path) and os.path.isdir(path):
-            try:
-                os.rmdir(path)
-                logging.getLogger('main').debug(f"Deleted empty root directory: {path}")
-                deleted_any_in_pass = True
-            except OSError as e:
-                logging.getLogger('main').error(f"Error deleting root directory {path}: {e}")
 
         if not deleted_any_in_pass:
             break # No more empty directories found in this pass, so we are done

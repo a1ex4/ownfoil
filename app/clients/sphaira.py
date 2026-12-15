@@ -140,7 +140,8 @@ class SphairaClient(BaseClient):
         if paths[0] in APP_TYPE_FILTERS:
             paths = paths[1:]
         # The listing merges every library into one tree, so the path may lie under any of them.
-        candidates = [os.path.join(library.path, *paths) for library in Libraries.query.all()]
+        candidates = [os.path.join(library.path, *paths)
+                      for library in Libraries.query.filter_by(unavailable_since=None)]
         filepath = db.session.query(Files.filepath).filter(
             Files.filepath.in_(candidates)).order_by(Files.id).limit(1).scalar()
 

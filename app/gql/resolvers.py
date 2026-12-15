@@ -331,8 +331,9 @@ def _hydrate_app_download(app_pks: List[int], apps_by_pk: Dict[int, App]) -> Non
            f.multicontent AS multicontent, f.compressed AS compressed,
            f.added_at AS added_at, f.signature_valid AS signature_valid,
            f.hash_valid AS hash_valid, f.hash_modified AS hash_modified,
-           f.identification_type AS identification_type, f.organized AS organized
-    FROM app_files af JOIN files f ON f.id = af.file_id
+           f.identification_type AS identification_type, f.organized AS organized,
+           l.unavailable_since IS NULL AS available
+    FROM app_files af JOIN files f ON f.id = af.file_id JOIN libraries l ON l.id = f.library_id
     WHERE af.app_id IN ({placeholders})
     """
     by_app: Dict[int, list] = {}
@@ -345,7 +346,9 @@ def _hydrate_app_download(app_pks: List[int], apps_by_pk: Dict[int, App]) -> Non
             continue
         # Newest file, so an app is recent while any copy of it is.
         app.added_at = max((r.added_at for r in rows if r.added_at), default=None)
-        picked = best_file(rows, prefer_multicontent)
+        picked = best_file([r for r in rows if r.available], prefer_multicontent)
+        if picked is None:
+            continue
         app.download_token_loaded = picked.download_token
         app.download_size_loaded = picked.size
         app.download_extension_loaded = picked.extension
@@ -1111,13 +1114,18 @@ def resolve_files(*, filter: Optional[FileFilter], page: int, page_size: int,
 
 # ------------- libraries, tasks, stats -------------
 
+def _load_libraries() -> List[Library]:
+    rows = db.session.execute(text(
+        "SELECT id, path, last_scan, unavailable_since FROM libraries ORDER BY id")).all()
+    return [Library(id=strawberry.ID(str(r.id)), path=r.path, last_scan=_iso(r.last_scan),
+                    unavailable_since=_iso(r.unavailable_since))
+            for r in rows]
+
+
 def _hydrate_file_libraries(files: List[File]) -> None:
     """Attach each file's library root. The table holds a handful of rows, so read it
     whole rather than building an IN list."""
-    by_id = {int(r.id): Library(id=strawberry.ID(str(r.id)), path=r.path,
-                                last_scan=_iso(r.last_scan))
-             for r in db.session.execute(text(
-                 "SELECT id, path, last_scan FROM libraries")).all()}
+    by_id = {int(lib.id): lib for lib in _load_libraries()}
     for f in files:
         f.library_loaded = by_id.get(f.library_id)
 
@@ -1125,11 +1133,7 @@ def _hydrate_file_libraries(files: List[File]) -> None:
 def resolve_libraries(*, ctx: GraphQLContext, info) -> List[Library]:
     if not ctx.can_admin:
         return []
-    rows = db.session.execute(text(
-        "SELECT id, path, last_scan FROM libraries ORDER BY id")).all()
-    return [Library(id=strawberry.ID(str(r.id)), path=r.path,
-                    last_scan=_iso(r.last_scan))
-            for r in rows]
+    return _load_libraries()
 
 
 _TASK_COLS = """

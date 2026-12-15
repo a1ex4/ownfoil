@@ -316,7 +316,8 @@ def test_delete_file(env, manual, case, path, busy, on_disk, refused, expected):
     shown = refs(env.seed("a.nsp", "A", {}))["a.nsp"]
     make_busy(shown, busy)
     if not on_disk:
-        os.remove(shown["filepath"])
+        # Another game stays beside it: an emptied root reads as an unavailable library.
+        os.rename(shown["filepath"], os.path.join(os.path.dirname(shown["filepath"]), "other.nsp"))
 
     if refused:
         with pytest.raises(RuntimeError):
@@ -399,6 +400,7 @@ def test_library_maintenance_runs_enabled_steps_in_order(monkeypatch, older, ded
     monkeypatch.setattr(tasks, "duplicate_files", lambda *a: "duplicates")
     monkeypatch.setattr(tasks, "_delete_files", lambda candidates, what, shown=None: steps.append(candidates))
     monkeypatch.setattr(tasks, "_release_suffixed_files", lambda mgmt: steps.append("release"))
+    monkeypatch.setattr(tasks, "unavailable_library_at", lambda path: None)
     monkeypatch.setattr(tasks, "delete_empty_folders", lambda path: steps.append("folders"))
 
     tasks.library_maintenance_task(library_path="/games")
@@ -474,6 +476,7 @@ def test_deletions_outside_ownfoil_run_maintenance(monkeypatch, task, stub, args
     """A file deleted by hand can free a "(n)" name just like one deleted by dedup."""
     enqueued = []
     monkeypatch.setattr(tasks, stub, lambda *a: None)
+    monkeypatch.setattr(tasks, "unavailable_library_at", lambda path: None)
     monkeypatch.setattr(tasks, "enqueue_task", lambda name, data=None, **k: enqueued.append(name))
 
     getattr(tasks, task)(**args)

@@ -30,6 +30,8 @@
     </div>
     <p class="text-secondary">Manage library files, actions run as <a href="/admin/tasks">tasks</a>.</p>
 
+    <div id="filesUnavailable"></div>
+
     <nav class="files-tiles" id="filesTiles">
         {% for key, label in tiles %}
         <a class="files-tile" href="#{{ key }}" data-tile="{{ key }}">
@@ -213,6 +215,16 @@
         const node = el('span', {className: 'files-pill', textContent: text});
         node.dataset.tone = tone;
         return node;
+    }
+
+    let unavailable = new Set();  // ids of the libraries that cannot be reached
+
+    function isUnavailable(f) {
+        return unavailable.has(String(f.libraryId));
+    }
+
+    function unavailablePill(f) {
+        return isUnavailable(f) ? pill('warning', 'Unavailable') : null;
     }
 
     function statusPill(status) {
@@ -461,7 +473,7 @@
     /** The actions that apply to a file, as buttons of the given class. */
     function actionButtons(f, className, label) {
         return Object.entries(ACTIONS).filter(([, a]) => !a.applies || a.applies(f)).map(([name, a]) => {
-            const blocked = a.blocked && a.blocked();
+            const blocked = isUnavailable(f) ? 'Its library is unavailable' : a.blocked && a.blocked();
             const b = el('button', {type: 'button', className: className + (a.danger ? ' files-fg-danger' : ''),
                                     title: blocked || '', disabled: Boolean(blocked)},
                          el('i', {className: `bi ${a.icon} ${label ? 'me-2' : ''}`}), label ? a.title : null);
@@ -569,6 +581,7 @@
             const th = el('th', {scope: 'col'}, el('div', {className: 'd-flex align-items-center gap-2'},
                 c.keep ? pill('success', 'Keep') : pill('danger', 'Delete'),
                 c.reason ? muted(REASONS[c.reason][1]) : null,
+                unavailablePill(c.file),
                 el('span', {className: 'ms-auto'}, rowMenu(c.file))));
             th.dataset.id = c.file.id;
             return th;
@@ -588,6 +601,18 @@
     }
 
     // --- loading ---
+
+    /** The unavailable libraries, announced above the tiles with how many files each holds. */
+    async function loadUnavailable() {
+        const {libraries} = await gql('{ libraries { id path unavailableSince } }');
+        const down = libraries.filter(l => l.unavailableSince);
+        const counts = down.length ? await gql(`{ ${down.map(l =>
+            `l${l.id}: files(filter: {libraryId: {eq: ${l.id}}}, pageSize: 1) { total }`).join(' ')} }`) : {};
+        unavailable = new Set(down.map(l => l.id));
+        document.getElementById('filesUnavailable').replaceChildren(...down.map(l => el('p', {className: 'small'},
+            pill('warning', 'Unavailable'), ' ', el('b', {textContent: l.path}), ' went away ', when(parseDate(l.unavailableSince, true)),
+            `. Its ${counts[`l${l.id}`].total.toLocaleString()} file(s) are kept, and hidden from clients until it is back.`)));
+    }
 
     async function loadOptions() {
         const d = await gql(`{ stats { filesByExtension { key } filesByVerificationStatus { status } } libraries { id path } }`);
@@ -819,7 +844,8 @@
                 el('div', {className: 'files-row-lines'},
                     line('files-row-title', titled ? titleName(r) : r.filename),
                     line('files-row-content', contentText(r)),
-                    line('files-row-sub', sub)))),
+                    line('files-row-sub', sub),
+                    isUnavailable(r) ? el('div', null, unavailablePill(r)) : null))),
             el('td', {className: 'files-wide'}, stateIcons(r)),
             el('td', {className: 'text-end files-num'}, formatBytes(r.size)),
             el('td', {className: 'text-end files-num text-secondary files-wide'}, when(parseDate(r.addedAt, true))),
@@ -958,7 +984,7 @@
                 verified ? el('div', {className: 'small text-secondary'}, 'Checked ', when(verified)) : null),
             section('File', el('dl', {className: 'files-kv'},
                 el('dt', null, 'Name'), el('dd', null, f.filename),
-                el('dt', null, 'Path'), el('dd', null, pathParts(f)),
+                el('dt', null, 'Path'), el('dd', null, pathParts(f), ' ', unavailablePill(f)),
                 el('dt', null, 'Format'), el('dd', null, `${f.extension}${f.compressed ? ', compressed' : ''}`),
                 el('dt', null, 'Size'), el('dd', null, formatBytes(f.size)),
                 el('dt', null, 'Identified'), el('dd', null, f.identificationType ? `From ${f.identificationType === 'cnmt' ? 'CNMT' : 'file name'}` : 'No'),
@@ -1055,7 +1081,10 @@
         setSearch(v);
     });
 
-    $('#refreshFiles').on('click', () => { loadStats(); loadTab(true); });
+    $('#refreshFiles').on('click', () => {
+        loadStats();
+        loadUnavailable().catch(e => notice(e.message)).finally(() => loadTab(true));
+    });
     /** Turn the page; from the bottom pager, back up to the top of the new one. */
     function turnPage(step, button) {
         TABS[current].page += step;
@@ -1070,7 +1099,7 @@
     window.addEventListener('hashchange', showTab);
 
     loadStats();
-    loadOptions().catch(e => notice(e.message)).finally(showTab);
+    Promise.all([loadOptions(), loadUnavailable()]).catch(e => notice(e.message)).finally(showTab);
 
 </script>
 {% endblock %}

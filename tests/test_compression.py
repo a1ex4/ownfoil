@@ -795,6 +795,7 @@ def test_process_file_deletes_row_when_file_vanished(env):
     """A file gone from disk is dropped from the DB, and its app ownership released with it."""
     released = []
     env.monkeypatch.setattr(tasks, "remove_file_from_apps", lambda fid: released.append(fid))
+    env.seed("Other.nsp")  # An emptied root reads as an unavailable library, which drops nothing
     f = env.seed("Game.nsp")
     fid = f.id
     os.remove(f.filepath)

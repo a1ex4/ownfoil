@@ -110,6 +110,10 @@ class Library:
     last_scan: Optional[str] = desc(
         "When this root was last scanned, ISO 8601. Null if it never has been.",
         default=None)
+    unavailable_since: Optional[str] = desc(
+        "When this root was found missing or emptied, such as an unmounted share, ISO 8601 "
+        "UTC. Its files stay catalogued but cannot be downloaded. Null while it is available.",
+        default=None)
 
 
 @described(strawberry.enum)
@@ -515,8 +519,8 @@ class App:
         `MODIFIED`, `CORRUPT`), then a single-content file before a bundle (or the reverse
         when the library prefers bundles), then one identified from its CNMT over its filename, then the
         soundest `verificationStatus`, then the compressed container, then an organized
-        one, and finally the earliest added. Null for an app no file carries,
-        and for apps reached as a file's back-link under `apps { files { apps } }`.
+        one, and finally the earliest added. A file in an unavailable library is never
+        named. Null for an app no available file carries, and for apps reached as a file's back-link under `apps { files { apps } }`.
         The token is opaque and per-file; `files { id }` addresses the same bytes by
         primary key."""
         if self.download_token_loaded is None:
