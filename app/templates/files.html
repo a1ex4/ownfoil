@@ -610,7 +610,7 @@
             `l${l.id}: files(filter: {libraryId: {eq: ${l.id}}}, pageSize: 1) { total }`).join(' ')} }`) : {};
         unavailable = new Set(down.map(l => l.id));
         document.getElementById('filesUnavailable').replaceChildren(...down.map(l => el('p', {className: 'small'},
-            pill('warning', 'Unavailable'), ' ', el('b', {textContent: l.path}), ' since ', when(parseDate(l.unavailableSince, true)),
+            pill('warning', 'Unavailable'), ' ', el('b', {textContent: l.path}), ' went away ', when(parseDate(l.unavailableSince, true)),
             `. Its ${counts[`l${l.id}`].total.toLocaleString()} file(s) are kept, and hidden from clients until it is back.`)));
     }
 
