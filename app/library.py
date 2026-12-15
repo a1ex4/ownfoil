@@ -250,25 +250,10 @@ def remove_library_complete(app, watcher, path):
 
 def init_libraries(app, watcher, paths):
     with app.app_context():
-        # delete non existing libraries
-        for library in get_libraries():
-            path = library.path
-            if not os.path.exists(path):
-                logger.warning(f"Library {path} no longer exists, deleting from database.")
-                # Use the complete removal function for consistency
-                remove_library_complete(app, watcher, path)
-
-        # add libraries and start watchdog
+        # add libraries and start watchdog; one whose path is missing stays, it may only be unmounted
         for path in paths:
-            # Check if library already exists in database
-            existing_library = Libraries.query.filter_by(path=path).first()
-            if not existing_library:
-                # add library paths to watchdog if necessary
-                watcher.add_directory(path)
-                add_library(path)
-            else:
-                # Ensure watchdog is monitoring existing library
-                watcher.add_directory(path)
+            add_library(path)
+            watcher.add_directory(path)
 
 def add_missing_apps_for_title(title_id):
     """Expand missing base/update/DLC apps (owned=False) for a single title via one bulk upsert.
@@ -339,7 +324,7 @@ def outdated_update_groups():
         latest = max(owned, key=lambda a: int(a.app_version))
         outdated = [f for a in updates if int(a.app_version) < int(latest.app_version)
                     for f in a.files if f.identified and not f.multicontent]
-        if outdated:
+        if outdated and any(os.path.exists(f.filepath) for f in latest.files):
             groups.append((latest.id, list(latest.files), sorted(outdated, key=lambda f: f.id)))
     return groups
 

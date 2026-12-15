@@ -1,0 +1,235 @@
+"""A library whose root goes away keeps its rows, verdicts and settings; a real deletion is still pruned (#395)."""
+import os
+import shutil
+import types
+
+import pytest
+
+import app as app_mod
+import settings as settings_mod
+import tasks
+from app import create_app
+from db import (db, Apps, Files, Libraries, Task, TempFile, Titles, add_temp_file, library_available,
+                purge_temp_files)
+from library import init_libraries, outdated_update_files
+from utils import delete_empty_folders
+
+
+def _gone(root):
+    os.rename(root, f"{root}.away")
+
+
+def _empty(root):
+    _gone(root)
+    os.mkdir(root)
+
+
+def _junk(root):
+    _empty(root)
+    open(os.path.join(root, ".keep"), "w").close()
+
+
+OUTAGES = {"root missing": _gone, "root empty": _empty, "root without game files": _junk}
+
+
+def _back(root):
+    shutil.rmtree(root, ignore_errors=True)
+    os.rename(f"{root}.away", root)
+
+
+class StubWatcher:
+    def add_directory(self, path):
+        return os.path.exists(path)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_mod, "CONFIG_FILE", str(tmp_path / "settings.yaml"))
+    monkeypatch.setattr(settings_mod, "KEYS_FILE", str(tmp_path / "keys.txt"))
+    monkeypatch.setattr(settings_mod, "_cached_settings", None)
+    app = create_app(f"sqlite:///{tmp_path/'test.db'}")
+    monkeypatch.setattr(app_mod, "app", app)
+    with app.app_context():
+        db.create_all()
+        title = Titles(title_id="0100000000010000")
+        roots = [str(tmp_path / name) for name in ("games", "more")]
+        libraries = [Libraries(path=root) for root in roots]
+        db.session.add_all(libraries + [title])
+        for root in roots:
+            os.makedirs(os.path.join(root, "Game"))
+        with settings_mod.settings_transaction() as s:
+            s["library"]["paths"] = list(roots)
+
+        def seed(name, library=0, version="0", app_type="BASE", **columns):
+            path = os.path.join(roots[library], name)
+            with open(path, "wb") as fh:
+                fh.write(b"x")
+            f = Files(library=libraries[library], filepath=path, filename=os.path.basename(name),
+                      extension="nsp", identified=True, identification_type="cnmt",
+                      signature_valid=True, hash_valid=True, **columns)
+            db.session.add_all([f, Apps(title=title, app_id=name, app_version=version,
+                                        app_type=app_type, owned=True, files=[f])])
+            db.session.commit()
+            return f
+
+        yield types.SimpleNamespace(app=app, roots=roots, seed=seed)
+
+
+def _watcher(event_type, env, path):
+    app_mod.on_library_change([types.SimpleNamespace(
+        type=event_type, directory=env.roots[0], src_path=path, dest_path="")])
+    return {t.task_name for t in Task.query.all()}
+
+
+# Every path that drops rows for files it no longer sees: name -> call(env, file).
+PRUNERS = {
+    "scan of the library": lambda env, f: (tasks.scan_library_task(env.roots[0]),
+                                           tasks.remove_missing_files_task()),
+    "scan of another library": lambda env, f: (tasks.scan_library_task(env.roots[1]),
+                                               tasks.remove_missing_files_task()),
+    "pipeline": lambda env, f: tasks.process_file_task(f.id),
+    "file deleted task": lambda env, f: tasks.handle_file_deleted_task(f.filepath),
+    "folder deleted task": lambda env, f: tasks.handle_dir_deleted_task(os.path.dirname(f.filepath)),
+    "root deleted task": lambda env, f: tasks.handle_dir_deleted_task(env.roots[0]),
+    "startup": lambda env, f: init_libraries(env.app, StubWatcher(), env.roots),
+}
+
+
+@pytest.mark.parametrize("pruner", PRUNERS)
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_an_outage_keeps_rows_verdicts_and_settings(env, outage, pruner):
+    f = env.seed("Game/a.nsp")
+    env.seed("b.nsp", library=1)
+    OUTAGES[outage](env.roots[0])
+
+    PRUNERS[pruner](env, f)
+    _back(env.roots[0])
+    tasks.remove_missing_files_task()
+
+    row = Files.query.filter_by(filename="a.nsp").one()
+    assert (row.hash_valid, row.signature_valid, row.apps[0].owned) == (True, True, True)
+    assert settings_mod.get_library_paths() == env.roots
+    assert Task.query.filter_by(task_name="remove_library").first() is None
+
+
+@pytest.mark.parametrize("event_type,task", [("deleted", "handle_file_deleted"),
+                                             ("dir_deleted", "handle_dir_deleted")])
+def test_watcher_deletes_are_dropped_only_during_an_outage(env, event_type, task):
+    """Dropped as they arrive: their task may only run once the files are back."""
+    path = env.seed("Game/a.nsp").filepath
+    env.seed("b.nsp")
+    _empty(env.roots[0])
+    assert task not in _watcher(event_type, env, path)
+
+    _back(env.roots[0])
+    os.remove(path)
+    assert task in _watcher(event_type, env, path)
+
+
+@pytest.mark.parametrize("pruner", ["scan of the library", "scan of another library", "pipeline",
+                                    "file deleted task", "folder deleted task"])
+def test_a_real_deletion_is_still_pruned(env, pruner):
+    f = env.seed("Game/a.nsp")
+    env.seed("b.nsp")
+    os.remove(f.filepath)
+
+    PRUNERS[pruner](env, f)
+
+    assert [r.filename for r in Files.query.all()] == ["b.nsp"]
+
+
+def test_a_share_dropping_between_the_probe_and_the_stats_prunes_nothing(env, monkeypatch):
+    env.seed("a.nsp")
+    answers = iter([True, False, True, True])
+    monkeypatch.setattr("db.library_available", lambda lib: next(answers))
+    _empty(env.roots[0])
+
+    tasks.remove_missing_files_task()
+
+    assert Files.query.count() == 1
+
+
+def test_a_new_empty_library_is_available(env):
+    assert all(library_available(lib) for lib in Libraries.query.all())
+
+
+def test_an_outdated_update_stays_while_the_newer_one_is_unavailable(env):
+    env.seed("u1.nsp", version="1", app_type="UPDATE")
+    env.seed("u2.nsp", library=1, version="2", app_type="UPDATE")
+    assert [f.filename for f in outdated_update_files()] == ["u1.nsp"]
+
+    _empty(env.roots[1])
+    assert outdated_update_files() == []
+
+
+def test_deleting_by_hand_reports_an_unavailable_library(env):
+    f = env.seed("a.nsp")
+    _empty(env.roots[0])
+
+    with pytest.raises(RuntimeError, match="unavailable"):
+        tasks.delete_file_task(f.id, f.filepath)
+
+    assert Files.query.count() == 1 and TempFile.query.count() == 0
+
+
+def test_empty_folder_removal_never_takes_the_root(env):
+    delete_empty_folders(env.roots[0])
+    assert os.listdir(env.roots[0]) == []
+
+
+@pytest.mark.parametrize("outage,recorded", [(True, True), (False, False)])
+def test_a_verification_cut_short_by_an_outage_is_not_a_verdict(env, monkeypatch, outage, recorded):
+    f = env.seed("a.nsp")
+
+    def verify(*args, **kwargs):
+        if outage:
+            _empty(env.roots[0])
+        return False, False, False, "I/O error"
+    monkeypatch.setattr(tasks.verification_lib, "verify", verify)
+
+    if outage:
+        with pytest.raises(RuntimeError, match="unreachable"):
+            tasks.verify_file_task(f.id, manual=True)
+    else:
+        tasks.verify_file_task(f.id, manual=True)
+
+    db.session.refresh(f)
+    assert f.hash_valid is recorded
+
+
+@pytest.mark.parametrize("outage,attempts", [(True, 0), (False, 1)])
+def test_an_identification_cut_short_by_an_outage_is_retried(env, monkeypatch, outage, attempts):
+    f = env.seed("a.nsp")
+    tasks.reset_file_identification(f)
+    db.session.commit()
+
+    def read_file(*args):
+        if outage:
+            _empty(env.roots[0])
+        raise OSError("I/O error")
+    monkeypatch.setattr(tasks.titles_lib.Keys, "keys_loaded", True)
+    monkeypatch.setattr(tasks.container, "read_file", read_file)
+
+    if outage:
+        with pytest.raises(OSError):
+            tasks.process_file_task(f.id)
+    else:
+        tasks.process_file_task(f.id)
+
+    assert db.session.get(Files, f.id).identification_attempts == attempts
+
+
+def test_a_partial_output_keeps_its_mark_until_it_can_be_removed(env):
+    env.seed("a.nsp")
+    partial = os.path.join(env.roots[0], "a.nsz")
+    open(partial, "w").close()
+    add_temp_file(partial)
+    _empty(env.roots[0])
+
+    purge_temp_files()
+    tasks._release_output(partial)
+    assert TempFile.query.filter_by(filepath=partial).count() == 1
+
+    _back(env.roots[0])
+    purge_temp_files()
+    assert not os.path.exists(partial) and TempFile.query.count() == 0

@@ -16,7 +16,7 @@ from containers import verification as verification_lib
 from constants import COMPRESS_EXT, DECOMPRESS_EXT
 from db import (
     db, Task, Files, Apps, IgnoredEvent, Libraries, Titles, get_library_id, get_library_path, get_library_file_paths,
-    get_libraries, add_title_id_in_db, get_title_id_db_id, add_file_to_app,
+    get_libraries, library_available, unavailable_library_at, add_title_id_in_db, get_title_id_db_id, add_file_to_app,
     file_exists_in_db, update_file_path, delete_file_by_filepath,
     delete_files_under_dir, add_ignored_event, pop_ignored_event,
     add_temp_file, remove_temp_file, claim_temp_file, get_temp_file_paths, purge_temp_files,
@@ -642,10 +642,11 @@ def scan_libraries_task(**kwargs):
 @register_task('scan_library')
 def scan_library_task(library_path, **kwargs):
     """Scan a library path for new files, creating a child task per file."""
-    library_id = get_library_id(library_path)
-    if not os.path.isdir(library_path):
-        logger.warning(f'Library path {library_path} does not exist.')
+    library = Libraries.query.filter_by(path=library_path).first()
+    if library is None or not library_available(library):
+        logger.warning(f'Library {library_path} is unavailable, skipping scan.')
         return
+    library_id = library.id
 
     logger.info(f'Scanning library path {library_path} ...')
     _, files = titles_lib.get_dirs_and_files(library_path)
@@ -823,6 +824,8 @@ def _read(file, mgmt):
         cnmt_contents, metadata = container.read_file(file.filepath, language)
         error = ''
     except Exception as e:
+        if not os.path.exists(file.filepath):
+            raise  # Not a verdict on the file: recording it would never be retried
         logger.error(f'Could not read file {file.filepath}: {e}')
         cnmt_contents, metadata, error = [], [], str(e)
 
@@ -910,6 +913,9 @@ def process_file_task(file_id, **kwargs):
         if file is None:
             return
         if not os.path.exists(file.filepath):
+            if not library_available(file.library):
+                logger.warning(f'Library {file.library.path} is unavailable, skipping {file.filename}.')
+                return
             logger.warning(f'File {file.filename} no longer exists, deleting from database.')
             remove_file_from_apps(file_id)
             Files.query.filter_by(id=file_id).delete(synchronize_session=False)
@@ -933,7 +939,8 @@ def process_file_task(file_id, **kwargs):
 def process_library_task(**kwargs):
     """Drive every file that still has pipeline work."""
     mgmt = get_settings()['library']['management']
-    files = [f for f in Files.query.all() if _has_pending_stage(f, mgmt)]
+    files = [f for lib in get_libraries() if library_available(lib)
+             for f in lib.files if _has_pending_stage(f, mgmt)]
     logger.info(f'Processing library: {len(files)} file(s) with pending work.')
     for f in files:
         enqueue_or_child('process_file', {'file_id': f.id})
@@ -980,7 +987,8 @@ def library_maintenance_task(library_path=None, **kwargs):
         if organizer.get('remove_empty_folders'):
             paths = [library_path] if library_path else [lib.path for lib in get_libraries()]
             for path in paths:
-                delete_empty_folders(path)
+                if not unavailable_library_at(path):
+                    delete_empty_folders(path)
 
 
 def _release_suffixed_files(mgmt):
@@ -1039,6 +1047,8 @@ def delete_file_task(file_id, filepath, **kwargs):
     try:
         if os.path.exists(filepath):
             delete_library_file(file)
+        elif unavailable_library_at(filepath):
+            raise RuntimeError(f'Library {library_path} is unavailable, try again once it is back.')
         else:
             delete_file_by_filepath(filepath)
     finally:
@@ -1105,6 +1115,8 @@ def verify_file_task(file_id, manual=False, **kwargs):
     logger.info(f'Verifying file ({depth}): {file_obj.filename}')
     signature_valid, hash_valid, hash_modified, error = verification_lib.verify(
         file_obj.filepath, depth, progress=_task_progress(_current_task_id))
+    if error and not os.path.exists(file_obj.filepath):
+        raise RuntimeError(f'{file_obj.filename} became unreachable: {error}')  # Not a verdict on the file
 
     file_obj.signature_valid = signature_valid
     if hash_valid is not None:
@@ -1134,6 +1146,13 @@ def _finalize_conversion(file_obj, target, new_extension, compressed):
         os.remove(source)
 
 
+def _release_output(target):
+    """Drop a conversion output's mark, unless it may be a partial file on an unavailable library:
+    the mark is what keeps the next scan from taking it for a game."""
+    if file_exists_in_db(target) or not unavailable_library_at(target):
+        remove_temp_file(target)
+
+
 def _convert_file(file_obj, produce, new_extension, compressed):
     """Run a (de)compression: produce the verified output at its final path, then finalize.
     Returns whether the row was flipped onto the new file - a caller that re-drives the
@@ -1153,7 +1172,7 @@ def _convert_file(file_obj, produce, new_extension, compressed):
         out = str(produce(source, os.path.dirname(source)))
         _finalize_conversion(file_obj, out, new_extension, compressed)
     finally:
-        remove_temp_file(target)
+        _release_output(target)
         remove_temp_file(source)
     after = file_obj.size
     ratio = after / before if before else 0
@@ -1211,7 +1230,7 @@ def _compression_cleanup(file_id, **kwargs):
         if Files.query.filter_by(filepath=target).first() is None and os.path.exists(target):
             add_ignored_event(target, '')  # our own deletion of the partial output
             os.remove(target)
-        remove_temp_file(target)
+        _release_output(target)
     pop_ignored_event(src_path=file_obj.filepath, dest_path='')
 
 # --- Batch maintenance ---
@@ -1387,6 +1406,8 @@ def handle_file_moved_task(library_path, src_path, dest_path, **kwargs):
 
 @register_task('handle_file_deleted')
 def handle_file_deleted_task(filepath, **kwargs):
+    if unavailable_library_at(filepath):
+        return
     delete_file_by_filepath(filepath)
     enqueue_task('update_titles')
     request_maintenance()
@@ -1395,5 +1416,7 @@ def handle_file_deleted_task(filepath, **kwargs):
 @register_task('handle_dir_deleted')
 def handle_dir_deleted_task(dirpath, **kwargs):
     """A folder was moved out/removed: delete all its files from the library."""
+    if unavailable_library_at(dirpath):
+        return
     if delete_files_under_dir(dirpath):
         enqueue_task('update_titles')

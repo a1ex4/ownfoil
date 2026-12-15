@@ -18,7 +18,7 @@ import logging
 import datetime
 from constants import *
 from flask import request, send_from_directory
-from utils import throttle, client_address, is_library_file
+from utils import throttle, client_address, has_library_files, is_library_file, path_is_within
 import titledb
 
 # Retrieve main logger
@@ -446,9 +446,11 @@ def get_temp_file_paths():
 
 
 def purge_temp_files():
-    """Delete every temp file that is not commited."""
+    """Delete every temp file that is not commited, keeping the mark of one that cannot be reached."""
     for entry in TempFile.query.all():
         committed = Files.query.filter_by(filepath=entry.filepath).first()
+        if committed is None and unavailable_library_at(entry.filepath):
+            continue
         if committed is None and os.path.exists(entry.filepath):
             try:
                 os.remove(entry.filepath)
@@ -560,6 +562,19 @@ def get_filtered_files(content_filter=None) -> list:
 
 def get_libraries():
     return Libraries.query.all()
+
+def library_available(library):
+    """Probe whether a library's files can be judged missing. An unmounted share is a missing or an
+    empty root, so a root without any library file counts as unavailable while rows exist for it."""
+    if has_library_files(library.path):
+        return True
+    return os.path.isdir(library.path) and not Files.query.filter_by(library_id=library.id).first()
+
+def unavailable_library_at(path):
+    """The first unavailable library containing path or lying under it, None if there is none."""
+    return next((lib for lib in get_libraries()
+                 if (path_is_within(path, lib.path) or path_is_within(lib.path, path))
+                 and not library_available(lib)), None)
 
 def add_library(library_path):
     stmt = insert(Libraries).values(path=library_path).on_conflict_do_nothing()
@@ -769,7 +784,15 @@ def delete_file_by_filepath(filepath):
 
 def remove_missing_files_from_db():
     """Bulk-delete Files rows whose path no longer exists on disk; recompute affected app ownership."""
-    missing = [f for f in Files.query.all() if not os.path.exists(f.filepath)]
+    missing = []
+    for library in get_libraries():
+        # Probed on both sides of the stats: a share dropping in between makes every file look gone
+        if library_available(library):
+            gone = [f for f in library.files if not os.path.exists(f.filepath)]
+            if library_available(library):
+                missing += gone
+                continue
+        logger.warning(f'Library {library.path} is unavailable, keeping its files.')
     if not missing:
         return
     affected_apps = {a for f in missing for a in f.apps}

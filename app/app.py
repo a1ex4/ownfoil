@@ -106,6 +106,9 @@ def on_library_change(events):
                 # in which case the file really is gone and has to leave the library.
                 if is_temp_file(event.src_path) and not file_exists_in_db(event.src_path):
                     continue
+                # Probed now as well as in the task, which may only run once the share is back.
+                if unavailable_library_at(event.src_path):
+                    continue
                 tasks_mod.enqueue_task('handle_file_deleted', {
                     'filepath': event.src_path,
                 })
@@ -135,6 +138,8 @@ def on_library_change(events):
                 })
             elif event.type == 'dir_deleted':
                 # A folder was moved out/removed; its files are gone, delete them by path prefix.
+                if unavailable_library_at(event.src_path):
+                    continue
                 tasks_mod.enqueue_task('handle_dir_deleted', {'dirpath': event.src_path})
 
 def load_secret_key(path=SECRET_KEY_FILE):
