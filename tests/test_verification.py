@@ -4,6 +4,7 @@ nstools is stubbed throughout: there are no sample game files in the repo, and t
 assert the *contract* — how the three phases map onto the stored verdicts, when the
 pipeline asks for verification, and what a failed verdict stops downstream.
 """
+import inspect
 import os
 import types
 from contextlib import contextmanager
@@ -201,6 +202,25 @@ MODIFIED_LINES = [
                          ids=[line.strip()[:38] for line, _ in MODIFIED_LINES])
 def test_only_the_hash_phase_verdict_line_means_modified(line, expected):
     assert verification._modified_from([line]) is expected
+
+
+@pytest.mark.parametrize("phase,wording", [
+    ("verify_decrypt", "<<<-"),
+    ("verify_sig", "-> was MODIFIED"),
+    ("verify_hash", "> FILE WAS MODIFIED"),
+    ("verify_hash", "> FILE IS CORRUPT"),
+    ("verify_hash", "VERDICT: {file_ext} FILE WAS MODIFIED"),
+    ("verify_hash", "VERDICT: {file_ext} FILE IS CORRUPT"),
+    ("verify_hash", "pb_Counter("),
+])
+def test_installed_nstools_still_says_what_we_look_for(phase, wording):
+    """A reworded verdict would go unnoticed: every other test stubs nstools."""
+    assert wording in inspect.getsource(getattr(verification.Verify, phase))
+
+
+@pytest.mark.parametrize("phase,args", [("verify_decrypt", 2), ("verify_sig", 2), ("verify_hash", 3)])
+def test_installed_nstools_still_takes_our_arguments(phase, args):
+    inspect.signature(getattr(verification.Verify, phase)).bind(*range(args))
 
 
 def test_progress_shim_reports_monotonic_whole_file_percent(monkeypatch, tmp_path):
