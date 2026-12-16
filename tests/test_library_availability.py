@@ -1,4 +1,5 @@
 """A library whose root goes away keeps its rows, verdicts and settings; a real deletion is still pruned (#395)."""
+import json
 import os
 import shutil
 import time
@@ -286,6 +287,45 @@ RESYNCED = {
 def test_resync_only_processes_files_out_of_step(env, state):
     seed, processed = RESYNCED[state]
     assert ("handle_file_added" in _watcher("resynced", env, seed(env))) is processed
+
+
+def _run_queued(task_name):
+    for task in Task.query.filter_by(task_name=task_name).all():
+        tasks.TASK_REGISTRY[task_name](**json.loads(task.input_json))
+    db.session.expire_all()
+
+
+def test_lost_events_leave_the_database_matching_the_disk(env):
+    """Files out of step are caught up with, and every other row keeps its verdicts."""
+    files = {name: env.seed(f"Game/{name}.nsp", size=1, download_count=7)
+             for name in ("kept", "legacy", "changed", "deleted", "renamed")}
+    for name, f in files.items():
+        f.mtime = None if name == "legacy" else os.path.getmtime(f.filepath)
+    db.session.commit()
+    paths = {name: f.filepath for name, f in files.items()}
+    folder = os.path.dirname(paths["kept"])
+
+    with open(paths["changed"], "ab") as fh:
+        fh.write(b"more")
+    os.remove(paths["deleted"])
+    os.rename(paths["renamed"], os.path.join(folder, "other name.nsp"))
+    with open(os.path.join(folder, "new.nsp"), "wb") as fh:
+        fh.write(b"x")
+
+    on_disk = {os.path.join(folder, name) for name in os.listdir(folder)}
+    for path in on_disk:
+        _watcher("resynced", env, path)
+    _watcher("events_lost", env, env.roots[0])
+    for task_name in ("handle_file_added", "add_file", "remove_missing_files"):
+        _run_queued(task_name)
+
+    rows = {f.filepath: f for f in Files.query.all()}
+    assert set(rows) == on_disk
+    for name in ("kept", "legacy"):
+        row = rows[paths[name]]
+        assert (row.identified, row.signature_valid, row.hash_valid, row.download_count) == (True, True, True, 7)
+    changed = rows[paths["changed"]]
+    assert (changed.size, changed.identified, changed.signature_valid, changed.hash_valid) == (5, False, None, None)
 
 
 def test_lost_events_schedule_one_missing_files_pass(env):
