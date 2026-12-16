@@ -153,6 +153,18 @@ def on_library_change(events):
                     'library_path': event.directory,
                     'filepath': event.src_path,
                 })
+            elif event.type == 'resynced':
+                if pop_ignored_event(dest_path=event.src_path) or tasks_mod.is_file_current(event.src_path):
+                    continue
+                tasks_mod.enqueue_task('handle_file_added', {
+                    'library_path': event.directory,
+                    'filepath': event.src_path,
+                })
+            elif event.type == 'events_lost':
+                # The watcher resyncs the files on disk, this covers the deletions it missed. Scheduled, so
+                # that a loss during a pass gets another one.
+                tasks_mod.enqueue_task('remove_missing_files',
+                                       run_after=datetime.datetime.utcnow() + tasks_mod.MAINTENANCE_THROTTLE)
             elif event.type == 'dir_deleted':
                 # A folder was moved out/removed; its files are gone, delete them by path prefix.
                 if library_went_away(event.src_path):

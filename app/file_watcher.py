@@ -253,16 +253,18 @@ class Handler(FileSystemEventHandler):
             self.debounced_check_final()
 
     def _track_directory_files(self, dirpath, directory):
-        """Track every allowed file under a newly appeared directory, so a folder moved in
-        goes through the same stability check as individual files (mid-copy safe). Returns count."""
+        """Track every allowed file under a newly appeared directory, or a whole library that lost events,
+        so they go through the same stability check as individual files (mid-copy safe). Returns count."""
         tracked = 0
+        event_type = 'resynced' if dirpath == directory else 'created'
         for root, _, files in os.walk(dirpath):
             for name in files:
                 if not is_library_file(name):
                     continue
                 path = os.path.join(root, name)
-                if os.path.exists(path):
-                    self._track_file(SimpleNamespace(type='created', directory=directory,
+                # A library nested in this one has its own watch, and reports its own files
+                if os.path.exists(path) and self._watched_root(path) == directory:
+                    self._track_file(SimpleNamespace(type=event_type, directory=directory,
                                                      src_path=path, dest_path=''))
                     tracked += 1
         if tracked:
@@ -360,8 +362,22 @@ class Handler(FileSystemEventHandler):
 
         self._check_file_stability()
 
+    def _watched_root(self, path):
+        return max((d for d in self.directories if path_is_within(path, d)), key=len, default=None)
+
     def on_any_event(self, event):
-        match = max((d for d in self.directories if path_is_within(event.src_path, d)),
-                    key=len, default=None)
+        match = self._watched_root(event.src_path)
         if match is not None:
             self.collect_event(event, match)
+
+    def on_events_lost(self, event):
+        """The system dropped events, typically during a large copy: walk the whole library to catch up."""
+        directory = self._watched_root(event.src_path)
+        if directory is None:
+            return
+        logger.warning(f'File events were lost for {directory}, checking all of its files.')
+        with self.dir_walk_lock:
+            self.pending_dir_walks[directory] = directory
+        self.debounced_dir_walk()
+        self._raw_callback([SimpleNamespace(type='events_lost', directory=directory,
+                                            src_path=directory, dest_path='')])

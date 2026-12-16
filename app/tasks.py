@@ -26,7 +26,7 @@ from db import (
     upsert_media, get_title_media, delete_media_slots, get_extract_version,
 )
 from settings import get_settings, local_media_enabled, organizer_layout
-from utils import interval_string_to_timedelta, delete_empty_folders, human_size
+from utils import interval_string_to_timedelta, delete_empty_folders, human_size, path_is_within
 from library import (
     add_missing_apps_for_title, update_title_flags,
     add_missing_apps_to_db, update_titles, organize_file,
@@ -1394,6 +1394,21 @@ def handle_file_added_task(library_path, filepath, **kwargs):
     file.metadata_extracted = False
     db.session.commit()
     enqueue_task('process_file', {'file_id': file.id})
+
+
+def is_file_current(filepath):
+    """Whether a file's row matches the disk, and no queued deletion is about to drop it.
+    Rows older than the mtime column have none: they are judged on size, not re-identified."""
+    try:
+        stat = os.stat(filepath)
+    except OSError:
+        return True  # Gone since it was seen, which is remove_missing_files' job
+    file = Files.query.filter_by(filepath=filepath).first()
+    if file is None or file.size != stat.st_size or file.mtime not in (None, stat.st_mtime):
+        return False
+    deletions = Task.query.filter(Task.task_name.in_(('handle_file_deleted', 'handle_dir_deleted')),
+                                  Task.status.in_(('pending', 'running')))
+    return not any(path_is_within(filepath, path) for t in deletions for path in json.loads(t.input_json).values())
 
 
 @register_task('handle_file_moved')

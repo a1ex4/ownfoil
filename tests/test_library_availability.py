@@ -12,7 +12,7 @@ import settings as settings_mod
 import tasks
 from app import create_app
 from clients.sphaira import SphairaClient
-from db import (db, Apps, Files, Libraries, Task, TempFile, Titles, add_temp_file, get_filtered_files,
+from db import (db, Apps, Files, Libraries, Task, TempFile, Titles, add_ignored_event, add_temp_file, get_filtered_files,
                 library_available, mark_library_unavailable, purge_temp_files)
 from gql.resolvers import _hydrate_app_download
 from library import init_libraries, outdated_update_files
@@ -222,6 +222,84 @@ def test_an_identification_cut_short_by_an_outage_is_retried(env, monkeypatch, o
         tasks.process_file_task(f.id)
 
     assert db.session.get(Files, f.id).identification_attempts == attempts
+
+
+def _in_sync(env):
+    f = env.seed("Game/a.nsp", size=1)
+    f.mtime = os.path.getmtime(f.filepath)
+    db.session.commit()
+    return f.filepath
+
+
+def _legacy(env):
+    return env.seed("Game/a.nsp", size=1, mtime=None).filepath
+
+
+def _replaced(env):
+    path = _in_sync(env)
+    os.utime(path, (1, 1))
+    return path
+
+
+def _new(env):
+    path = os.path.join(env.roots[0], "Game", "new.nsp")
+    open(path, "wb").close()
+    return path
+
+
+def _vanished(env):
+    path = _in_sync(env)
+    os.remove(path)
+    return path
+
+
+def _moved_by_us(env):
+    path = _new(env)
+    add_ignored_event("/elsewhere.nsp", path)
+    return path
+
+
+def _being_deleted(task, **input_data):
+    def seed(env):
+        path = _in_sync(env)
+        tasks.enqueue_task(task, {k: v(path) for k, v in input_data.items()})
+        return path
+    return seed
+
+
+# state of a file seen while catching up on lost events -> whether it is processed
+RESYNCED = {
+    "in sync": (_in_sync, False),
+    "row without an mtime": (_legacy, False),
+    "replaced": (_replaced, True),
+    "new": (_new, True),
+    "gone again": (_vanished, False),
+    "moved by ownfoil": (_moved_by_us, False),
+    "row about to be dropped": (_being_deleted("handle_file_deleted", filepath=str), True),
+    "folder about to be dropped": (_being_deleted("handle_dir_deleted", dirpath=os.path.dirname), True),
+    "other file about to be dropped": (
+        _being_deleted("handle_file_deleted", filepath=lambda p: p + ".nsp"), False),
+}
+
+
+@pytest.mark.parametrize("state", RESYNCED)
+def test_resync_only_processes_files_out_of_step(env, state):
+    seed, processed = RESYNCED[state]
+    assert ("handle_file_added" in _watcher("resynced", env, seed(env))) is processed
+
+
+def test_lost_events_schedule_one_missing_files_pass(env):
+    """Joined while pending; one lost during a pass gets another, the running one may have missed it."""
+    env.seed("a.nsp")
+    for _ in range(2):
+        _watcher("events_lost", env, env.roots[0])
+    first = Task.query.one()
+    assert (first.task_name, first.run_after is not None) == ("remove_missing_files", True)
+
+    first.status = "running"
+    db.session.commit()
+    _watcher("events_lost", env, env.roots[0])
+    assert Task.query.filter_by(task_name="remove_missing_files").count() == 2
 
 
 @pytest.fixture(params=["native", "polling"])

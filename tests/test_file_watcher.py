@@ -27,6 +27,7 @@ import time
 import types
 
 import pytest
+from watchdog.events import EventsLostEvent
 from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
 
@@ -329,6 +330,42 @@ def test_nested_watched_paths_attribute_to_deepest(tmp_path):
     assert any(e.directory == str(inner) for e in seen), (
         f"expected attribution to {str(inner)}, got {[(e.type, e.directory) for e in seen]}"
     )
+
+
+def test_lost_events_resync_the_library(tmp_path):
+    """Every library file is reported once stable, a nested library's being left to its own watch."""
+    outer, inner = tmp_path / "games", tmp_path / "games" / "inner"
+    inner.mkdir(parents=True)
+    (outer / "a.nsp").write_bytes(b"x")
+    (outer / "notes.txt").write_bytes(b"x")
+    (inner / "b.nsp").write_bytes(b"x")
+    growing = outer / "copy.nsp"
+    growing.write_bytes(b"x")
+
+    events = []
+    handler = _make_handler(events.extend)
+    handler.add_directory(str(outer))
+    handler.add_directory(str(inner))
+    handler.dispatch(EventsLostEvent(str(outer), is_directory=True))
+    assert [(e.type, e.directory) for e in events] == [("events_lost", str(outer))]
+    events.clear()
+
+    for _ in range(10):
+        time.sleep(STABILITY / 2)
+        with open(growing, "ab") as fh:
+            fh.write(b"x")
+        assert str(growing) not in [e.src_path for e in events]
+    deadline = time.time() + 5
+    while time.time() < deadline and len(events) < 2:
+        time.sleep(0.05)
+    assert sorted((e.type, e.directory, e.src_path) for e in events) == [
+        ("resynced", str(outer), str(outer / "a.nsp")), ("resynced", str(outer), str(growing))]
+
+
+def test_lost_events_of_an_unwatched_library_are_ignored(tmp_path):
+    events = []
+    _make_handler(events.extend).dispatch(EventsLostEvent(str(tmp_path), is_directory=True))
+    assert events == []
 
 
 def test_trailing_separator_still_matches(tmp_path):
