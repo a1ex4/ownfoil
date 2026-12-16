@@ -4,7 +4,7 @@ Flask-Migrate==4.1.0
 flask-sock==0.7.0
 flask-sqlalchemy==3.1.1
 gunicorn==27.0.1
-nstools==2.0.0b7
+nstools==2.0.0
 nsz==5.0.0
 pillow==13.0.0
 PyYAML==6.0.4
