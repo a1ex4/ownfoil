@@ -32,8 +32,9 @@ def init():
     # Start the observer synchronously: a path scheduled while it is still starting never gets a live emitter
     logger.info('Initializing File Watcher...')
     watcher = Watcher(on_library_change)
-    watcher.add_file_callback(CONFIG_FILE, on_settings_change)
+    # Started empty, so that running out of native watches is raised where the watcher handles it
     watcher.run()
+    watcher.add_file_callback(CONFIG_FILE, on_settings_change)
 
     # Start UDP discovery for clients on the LAN
     discovery.reconcile()

@@ -201,7 +201,7 @@ A path that goes missing, or no longer contains any game while your library has 
 
 Files moved, renamed, added or removed are reflected directly in your library, without a scan. When a path becomes [unavailable](#paths), watching stops, and resumes once it is back.
 
-Local directories are watched through the operating system, which notifies Ownfoil the moment something changes and costs nothing while idle, the polling interval is not used for them at all. Network filesystems (NFS, SMB, a mapped Windows drive) cannot do that, so they are checked at the interval you set instead, which is why a change on a NAS takes up to one interval to show up. Lower it if you want your library to react faster, at the cost of walking the whole tree more often.
+Local directories are watched through the operating system, which notifies Ownfoil the moment something changes and costs nothing while idle, the polling interval is not used for them at all. Network filesystems (NFS, SMB, a mapped Windows drive) cannot do that, so they are checked at the interval you set instead, which is why a change on a NAS takes up to one interval to show up. Lower it if you want your library to react faster, at the cost of walking the whole tree more often. A local directory is also checked at that interval when Linux has no file watches left for it; raise `fs.inotify.max_user_watches` on the host and restart Ownfoil to get instant updates back.
 
 ### Management
 

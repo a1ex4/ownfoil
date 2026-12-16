@@ -18,6 +18,7 @@ The test cases (inputs) and their expected library events (outputs) are declared
 in the ``CASES`` table; a single parametrised test drives them uniformly.
 """
 
+import errno
 import itertools
 import os
 import sys
@@ -449,6 +450,56 @@ def test_watcher_starts_every_emitter(monkeypatch, tmp_path):
         assert all(e.is_alive() for e in w.native.emitters)
     finally:
         w.stop()
+
+
+@pytest.fixture
+def limited_watcher(monkeypatch, tmp_path):
+    """A started Watcher whose native observer refuses every watch with the given errno."""
+    _stub_settings(monkeypatch,
+                   get_library_paths=lambda: [],
+                   get_watcher_config=lambda: {"enabled": True, "polling_interval": 0.2})
+    monkeypatch.setattr(file_watcher, "is_network_path", lambda p: False)
+    events = []
+    w = file_watcher.Watcher(events.extend)
+    w.event_handler = _make_handler(events.extend)
+    w.run()
+
+    def refuse(code):
+        def schedule(*args, **kwargs):
+            raise OSError(code, os.strerror(code))
+        monkeypatch.setattr(w.native, "schedule", schedule)
+        return w, events
+
+    yield refuse
+    w.stop()
+
+
+@pytest.mark.parametrize("code", file_watcher.WATCH_LIMIT_ERRNOS)
+def test_out_of_native_watches_falls_back_to_polling(limited_watcher, tmp_path, code):
+    w, events = limited_watcher(code)
+    lib, config = tmp_path / "lib", tmp_path / "config"
+    lib.mkdir()
+    config.mkdir()
+    changed = threading.Event()
+
+    assert w.add_directory(str(lib))
+    w.add_file_callback(str(config / "settings.yaml"), changed.set)
+    (lib / "a.nsp").write_bytes(b"x")
+    (config / "settings.yaml").write_text("x")
+
+    assert _wait_for(events)
+    assert [(e.type, e.src_path) for e in events] == [("created", str(lib / "a.nsp"))]
+    assert changed.wait(5)
+    pollers = w._observers() - {w.native}
+    w.stop()
+    assert len(pollers) == 2 and not any(p.is_alive() for p in pollers)
+
+
+def test_other_watch_errors_are_raised(limited_watcher, tmp_path):
+    w, _ = limited_watcher(errno.EACCES)
+    with pytest.raises(PermissionError):
+        w.add_directory(str(tmp_path))
+    assert not w.directories
 
 
 def test_watcher_skips_disabled_path(monkeypatch, tmp_path):

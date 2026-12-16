@@ -1,6 +1,6 @@
 from constants import *
 from utils import *
-import time, os, sys, threading
+import errno, time, os, sys, threading
 from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
 from watchdog.events import FileSystemEventHandler
@@ -14,6 +14,9 @@ logger = logging.getLogger('main')
 # reliable; after the window a media-less folder graduates to per-file events (stops re-walking).
 NEW_DIR_GRACE_SECONDS = 300
 
+# inotify is out of watches or instances, limits shared with everything else the user runs.
+WATCH_LIMIT_ERRNOS = (errno.ENOSPC, errno.EMFILE)
+
 
 class Watcher:
     def __init__(self, callback):
@@ -24,27 +27,49 @@ class Watcher:
         # each network path gets a dedicated PollingObserver with its own interval.
         self.native = Observer()
         self.scheduler_map = {}  # directory -> (observer, watch)
+        self._file_observers = set()  # observers behind add_file_callback
         self._identities = {}  # directory -> (device, inode) it was watched as
         self._lock = threading.RLock()  # guards scheduler_map/directories/_watcher_config
         self._started = False
         self._watcher_config = self._snapshot_config()  # last-seen global watcher config
 
+    def _observers(self):
+        return {self.native, *self._file_observers, *(obs for obs, _ in self.scheduler_map.values())}
+
     def run(self):
         self._started = True
         # Start the native observer plus any dedicated pollers already scheduled before startup.
-        for obs in {self.native, *(obs for obs, _ in self.scheduler_map.values())}:
+        for obs in self._observers():
             if not obs.is_alive():
                 obs.start()
         logger.debug('Successfully started observers.')
 
     def stop(self):
         logger.debug('Stopping observers...')
-        observers = {self.native, *(obs for obs, _ in self.scheduler_map.values())}
+        observers = self._observers()
         for obs in observers:
             obs.stop()
         for obs in observers:
             obs.join()
         logger.debug('Successfully stopped observers.')
+
+    def _schedule(self, handler, path, recursive, poll=False):
+        """Watch path natively, or by polling if asked to or out of native watches. Returns (observer, watch)."""
+        from settings import get_watcher_config
+        if not poll:
+            try:
+                return self.native, self.native.schedule(handler, path, recursive=recursive)
+            except OSError as e:
+                if e.errno not in WATCH_LIMIT_ERRNOS:
+                    raise
+                logger.warning(f'Cannot watch {path} natively, polling it instead: {e.strerror}. '
+                               'Raise fs.inotify.max_user_watches or fs.inotify.max_user_instances on the host.')
+        interval = get_watcher_config()['polling_interval']
+        observer = PollingObserver(timeout=interval)
+        if self._started:
+            observer.start()
+        logger.info(f'Watching {path} via polling every {interval}s.')
+        return observer, observer.schedule(handler, path, recursive=recursive)
 
     def add_directory(self, directory):
         from settings import get_watcher_config
@@ -54,21 +79,14 @@ class Watcher:
             if not os.path.exists(directory):
                 logger.warning(f'Directory {directory} does not exist, not added to watchdog.')
                 return False
-            config = get_watcher_config()
-            if not config['enabled']:
+            if not get_watcher_config()['enabled']:
                 logger.info(f'File watcher disabled for {directory}, not monitoring.')
                 return False
-            network = is_network_path(directory)
-            if network:
-                observer = PollingObserver(timeout=config['polling_interval'])
-                if self._started:
-                    observer.start()
-                logger.info(f'Watching {directory} via polling every {config["polling_interval"]}s (network filesystem).')
-            else:
-                observer = self.native
-                logger.info(f'Watching {directory} via native observer (local filesystem).')
             self._identities[directory] = self._identity(directory)
-            watch = observer.schedule(self.event_handler, directory, recursive=True)
+            observer, watch = self._schedule(self.event_handler, directory, recursive=True,
+                                             poll=is_network_path(directory))
+            if observer is self.native:
+                logger.info(f'Watching {directory} via native observer (local filesystem).')
             self.scheduler_map[directory] = (observer, watch)
             self.directories.add(directory)
             self.event_handler.add_directory(directory)
@@ -78,7 +96,8 @@ class Watcher:
         """Watch a single file via its parent directory; invoke callback() on change."""
         parent = os.path.dirname(os.path.abspath(filepath)) or '.'
         handler = _FileCallbackHandler(filepath, callback)
-        self.native.schedule(handler, parent, recursive=False)
+        observer, _ = self._schedule(handler, parent, recursive=False)
+        self._file_observers.add(observer)
         logger.debug(f'Watching {filepath} for changes.')
 
     def remove_directory(self, directory):
