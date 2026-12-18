@@ -162,11 +162,11 @@ p.game-description {
 /* Settings / Tasks sidebar */
 .settings-sidebar {
     position: sticky;
-    top: 0;
+    top: var(--nav-h, 57px);
     align-self: flex-start;
     width: 200px;
     flex: 0 0 200px;
-    height: 100vh;
+    height: calc(100vh - var(--nav-h, 57px));
     padding-top: 1rem;
 }
 
@@ -867,9 +867,9 @@ p.game-description {
 .files-drawer {
     flex: none;
     position: sticky;
-    top: 1rem;
+    top: calc(var(--nav-h, 57px) + 1rem);
     width: 24rem;
-    max-height: calc(100vh - 2rem);
+    max-height: calc(100vh - var(--nav-h, 57px) - 2rem);
     overflow-y: auto;
     padding-left: 1.25rem;
     border-left: 1px solid var(--bs-border-color-translucent);
@@ -1118,12 +1118,19 @@ p.game-description {
    panel slides over stationary artwork.
    The navbar rides on top of the artwork rather than boxing it in. */
 .title-nav {
-    position: absolute;
+    position: fixed;
     top: 0;
     left: 0;
     right: 0;
     z-index: 3;
     background: linear-gradient(180deg, rgba(16, 18, 20, .78), rgba(16, 18, 20, 0));
+    transition: background-color .2s;
+}
+
+.title-nav.is-over-panel {
+    background: rgba(33, 37, 41, .85);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, .16);
 }
 
 .title-banner {
