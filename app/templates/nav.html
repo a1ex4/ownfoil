@@ -1,4 +1,4 @@
-<nav class="navbar navbar-expand-lg {% if transparent_nav %}title-nav{% else %}bg-body-secondary bg-dark border-bottom border-body{% endif %}" data-bs-theme="dark">
+<nav class="navbar navbar-expand-lg {% if transparent_nav %}title-nav{% else %}sticky-top bg-body-secondary bg-dark border-bottom border-body{% endif %}" data-bs-theme="dark">
     <div class="container-fluid">
         <a class="navbar-brand p-0" href="#">
             <img class="d-inline-block mb-1" src="{{ url_for('static', filename='logo/logo.svg') }}" alt="logo" width="30" height="22">
@@ -40,3 +40,20 @@
         </div>
     </div>
 </nav>
+<script>
+    (function () {
+        const nav = document.currentScript.previousElementSibling;
+        const setHeight = () => document.documentElement.style.setProperty('--nav-h', nav.offsetHeight + 'px');
+        setHeight();
+        window.addEventListener('resize', setHeight);
+        if (nav.classList.contains('title-nav')) {
+            const overPanel = () => {
+                const panel = document.querySelector('.title-panel');
+                nav.classList.toggle('is-over-panel', !!panel && panel.getBoundingClientRect().top <= nav.offsetHeight);
+            };
+            window.addEventListener('scroll', overPanel, { passive: true });
+            window.addEventListener('resize', overPanel);
+            document.addEventListener('DOMContentLoaded', overPanel);
+        }
+    })();
+</script>
